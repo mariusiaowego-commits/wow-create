@@ -27,6 +27,7 @@
 @property (nonatomic, strong) NSTextView *panelLogView;
 @property (nonatomic, strong) NSButton *dryRunCheckbox;
 @property (nonatomic, strong) NSButton *singleStepCheckbox;
+@property (nonatomic, strong) NSPopUpButton *strategyPopUp;
 @property (nonatomic, strong) NSButton *stepButton;
 @property (nonatomic, strong) NSTextField *mainNameField;
 @property (nonatomic, strong) NSTextField *secondaryNameField;
@@ -234,23 +235,33 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   [content addSubview:self.secondaryNameField];
 
   self.dryRunCheckbox = [NSButton checkboxWithTitle:@"演练（不点击）" target:self action:@selector(toggleDryRun:)];
-  self.dryRunCheckbox.frame = NSMakeRect(20, 370, 130, 20);
+  self.dryRunCheckbox.frame = NSMakeRect(20, 370, 124, 20);
   self.dryRunCheckbox.state = NSControlStateValueOff;
   [content addSubview:self.dryRunCheckbox];
 
   self.singleStepCheckbox = [NSButton checkboxWithTitle:@"单步模式" target:self action:@selector(toggleSingleStep:)];
-  self.singleStepCheckbox.frame = NSMakeRect(154, 370, 100, 20);
+  self.singleStepCheckbox.frame = NSMakeRect(148, 370, 84, 20);
   self.singleStepCheckbox.state = NSControlStateValueOff;
   [content addSubview:self.singleStepCheckbox];
 
+  // 失败后怎么继续：方案1 退回登录重走全流程，方案2 留在命名界面直接再提交。
+  self.strategyPopUp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(236, 366, 132, 26) pullsDown:NO];
+  [self.strategyPopUp addItemsWithTitles:@[@"方案1 回退重连", @"方案2 原地重提"]];
+  self.strategyPopUp.font = [NSFont systemFontOfSize:12];
+  self.strategyPopUp.target = self;
+  self.strategyPopUp.action = @selector(changeStrategy:);
+  NSInteger savedStrategy = [NSUserDefaults.standardUserDefaults integerForKey:@"wow.strategy"];
+  [self.strategyPopUp selectItemAtIndex:savedStrategy == FlowStrategyResubmit ? 1 : 0];
+  [content addSubview:self.strategyPopUp];
+
   self.stepButton = [NSButton buttonWithTitle:@"执行一步" target:self action:@selector(stepOnce:)];
-  self.stepButton.frame = NSMakeRect(width - 140, 364, 120, 28);
+  self.stepButton.frame = NSMakeRect(width - 104, 364, 84, 28);
   self.stepButton.bezelStyle = NSBezelStyleRounded;
   self.stepButton.enabled = NO;
   [content addSubview:self.stepButton];
 
   NSTextField *hint = [NSTextField labelWithString:
-    @"运行中面板常驻且不抢焦点；拖动面板空白处可调位置。默认停止键 ⌃⌥⌘⇧K，可在上方重录。\n上限：30 轮 / 40 次失败 / 30 分钟；不会读取或保存账号密码。"];
+    @"运行中面板常驻且不抢焦点；默认停止键 ⌃⌥⌘⇧K，可在上方重录。\n方案1＝失败后退回登录重走；方案2＝留在命名界面直接再提交。上限：40 次失败 / 30 分钟。"];
   hint.frame = NSMakeRect(20, 322, width - 40, 36);
   hint.font = [NSFont systemFontOfSize:11];
   hint.textColor = [NSColor colorWithWhite:0.68 alpha:1.0];
@@ -533,6 +544,14 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   [self.engine stepOnce];
 }
 
+- (void)changeStrategy:(id)sender {
+  (void)sender;
+  NSInteger index = self.strategyPopUp.indexOfSelectedItem;
+  [NSUserDefaults.standardUserDefaults setInteger:index forKey:@"wow.strategy"];
+  self.engine.strategy = index == FlowStrategyResubmit ? FlowStrategyResubmit : FlowStrategyBackout;
+  [self appendLog:index == FlowStrategyResubmit ? @"已选择方案2：原地重提" : @"已选择方案1：回退重连"];
+}
+
 - (void)toggleAutomation:(id)sender {
   (void)sender;
   if (self.engine.isRunning) {
@@ -549,6 +568,8 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   self.engine.secondaryName = self.secondaryNameField.stringValue;
   self.engine.dryRun = self.dryRunCheckbox.state == NSControlStateValueOn;
   self.engine.singleStep = self.singleStepCheckbox.state == NSControlStateValueOn;
+  self.engine.strategy = self.strategyPopUp.indexOfSelectedItem == FlowStrategyResubmit
+    ? FlowStrategyResubmit : FlowStrategyBackout;
   self.stepButton.enabled = self.engine.singleStep;
 
   if (!AXIsProcessTrusted()) {

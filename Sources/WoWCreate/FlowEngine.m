@@ -39,6 +39,8 @@
 @property (nonatomic, assign) NSInteger dialogAttempts;
 @property (nonatomic, strong, nullable) NSDate *dialogLastAt;
 @property (nonatomic, strong, nullable) NSDate *dialogAbsentSince;
+@property (nonatomic, assign) BOOL resubmitPending;
+@property (nonatomic, strong, nullable) NSDate *resubmitPendingSince;
 @property (nonatomic, assign) BOOL pendingBackout;
 @property (nonatomic, assign) pid_t windowPid;
 @property (nonatomic, assign) BOOL rulePvPClicked;
@@ -253,6 +255,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.dialogAttempts = 0;
   self.dialogLastAt = nil;
   self.dialogAbsentSince = nil;
+  self.resubmitPending = NO;
+  self.resubmitPendingSince = nil;
   self.singleStepPaused = NO;
   self.cycleCount = 0;
   self.failureCount = 0;
@@ -404,14 +408,20 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
 - (void)didEnterScreen:(FlowScreen)screen from:(FlowScreen)previous {
   if (previous == FlowScreenFailureDialog && self.pendingBackout) {
-    // 弹窗确认已关闭，这时才开始回退流程。
     self.pendingBackout = NO;
-    self.backoutActive = YES;
-    self.backoutRemaining = 3;
-    self.backoutClickAttempts = 0;
-    self.backoutStartedAt = [NSDate date];
-    self.backoutLastScreen = screen;
-    self.backoutLastClickAt = [NSDate date];
+    if (self.strategy == FlowStrategyResubmit) {
+      // 方案2：弹窗关掉就留在命名界面，重新提交一次，不回退也不重连。
+      self.resubmitPending = YES;
+      self.resubmitPendingSince = [NSDate date];
+    } else {
+      // 方案1：弹窗确认已关闭，这时才开始回退流程。
+      self.backoutActive = YES;
+      self.backoutRemaining = 3;
+      self.backoutClickAttempts = 0;
+      self.backoutStartedAt = [NSDate date];
+      self.backoutLastScreen = screen;
+      self.backoutLastClickAt = [NSDate date];
+    }
   }
   switch (screen) {
     case FlowScreenLogin:
@@ -434,7 +444,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.creationRetries = 0;
       break;
     case FlowScreenNaming:
-      if (previous != FlowScreenNaming && !self.submittedAt) {
+      if (previous != FlowScreenNaming && !self.submittedAt && !self.resubmitPending) {
         self.namingStep = 0;
         self.namingFillRetries = 0;
         self.namingBusy = NO;
@@ -627,6 +637,27 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     default: {
       // 状态驱动：界面没变且“完成”仍是红的 = 这次没生效，立刻换方式再来（有次数上限）。
       if (self.dryRun) return;
+      if (self.resubmitPending) {
+        // 方案2：阵营弹窗关掉后原地重新提交，名字还在，不需要重填。
+        if (!self.submitButtonReady) {
+          [self emitStatus:@"方案2：等待“完成”恢复可点…"];
+          if (self.resubmitPendingSince && -self.resubmitPendingSince.timeIntervalSinceNow > 30.0) {
+            self.resubmitPending = NO;
+            [self stopWithStatus:@"方案2：“完成”30 秒内没有恢复可点，已停止"];
+          }
+          return;
+        }
+        self.resubmitPending = NO;
+        self.resubmitPendingSince = nil;
+        self.submitAttempts = 0;
+        self.submitStartedAt = [NSDate date];
+        self.submittedAt = [NSDate date];
+        self.dialogAttempts = 0;
+        self.dialogHandled = NO;
+        [self emitStatus:@"方案2：弹窗已关闭 → 原地重新提交"];
+        [self submitNameWithAttempt:1];
+        return;
+      }
       if (!self.submittedAt) {
         self.submittedAt = [NSDate date];
         return;
@@ -634,18 +665,22 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       NSTimeInterval sinceAttempt = self.submitLastAt ? -self.submitLastAt.timeIntervalSinceNow : 0;
       NSTimeInterval sinceStart = self.submitStartedAt ? -self.submitStartedAt.timeIntervalSinceNow : 0;
       if (sinceAttempt < 2.5) return;
+      NSTimeInterval waitLimit = self.strategy == FlowStrategyResubmit ? 90.0 : 60.0;
       if (!self.submitButtonReady) {
         // 按钮变灰 = 服务器已收到请求，这时再点没有意义。
-        if (sinceStart > 60) {
-          [self stopWithStatus:@"“完成”已变灰但 60 秒内没有服务器回应，已停止"];
+        if (sinceStart > waitLimit) {
+          [self stopWithStatus:[NSString stringWithFormat:@"“完成”已变灰但 %ld 秒内没有服务器回应，已停止",
+                                                    (long)waitLimit]];
         }
         return;
       }
-      if (self.submitAttempts < MaxSubmitAttempts && sinceStart < 12.0) {
+      // 方案2 一轮只发一次创建请求，等服务器的阵营判定，不重复提交刷服务端。
+      if (self.strategy == FlowStrategyBackout &&
+          self.submitAttempts < MaxSubmitAttempts && sinceStart < 12.0) {
         [self submitNameWithAttempt:self.submitAttempts + 1];
         return;
       }
-      if (sinceStart > 60) {
+      if (sinceStart > waitLimit) {
         [self stopWithStatus:[NSString stringWithFormat:@"“完成”连续 %ld 次无响应，已停止", (long)MaxSubmitAttempts]];
       }
       break;

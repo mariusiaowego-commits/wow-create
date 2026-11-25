@@ -522,3 +522,57 @@ $ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
 
 - `failed`：无。
 - `skipped`：加码手势是否真能命中游戏，需用户实机再跑一次回退确认（本轮只能证明坐标与判定没问题）。
+
+## v0.2.16 — 方案1/方案2 可切换（2026-11-26 00:35）
+
+### 用户反馈
+
+1. “还是不行，点很多次都不行，但是我不小心碰了一下鼠标 就后退成功了，这是为什么。目前整个流程就卡在这。”
+2. 批注：把“留在命名界面重新提交”作为**方案2**，“每次可以让我选方案1还是2来进行自动化”。
+
+### “碰一下鼠标就成功”的证据链
+
+```
+00:22:58 失败回退 → 点击"后退"（剩余 0 步） normalized=0.1182,0.9350 global=221.0,812.6
+00:23:04 click level=4 … 00:23:14 click level=2 … 00:23:32 level=2 … 00:23:48 level=2   ← 加码 5 档轮着来
+00:23:57 redbutton … screen=角色创建 normalized=0.1182,0.9350   ← 界面终于从命名界面切到角色创建
+```
+
+- 落点核对：用户 00:24 截图裁出的 WoW 窗口实测 `BotLeft=0.97`（红色“后退”），红块中心 0.1182 与按钮像素一致 → 坐标没问题。
+- 同一落点连点 30 次无效，期间用户物理碰了一下鼠标，下一次点击立刻生效。
+- 推断（无法读客户端内部，只能从行为推）：**客户端的命中测试跟随真实硬件光标状态**，合成 `CGEvent` 移动不刷新它缓存的 hover 位置，
+  真实鼠标事件才会刷新；此前“能用”的合成点击多半是用户光标恰好停在目标附近。
+- 因此方案1 的“后退”这条路在合成点击下不可靠 → 提供方案2 完全绕开它。
+
+### 改动
+
+- `FlowEngine.h`：新增 `FlowStrategy`（`FlowStrategyBackout` / `FlowStrategyResubmit`）与 `strategy` 属性。
+- `FlowEngine.m`：弹窗关闭后按策略分流——方案1 维持原回退流程；方案2 置 `resubmitPending`，
+  留在命名界面（不重填名字）重新提交一次，失败计数照常累加，成功判定（回到角色列表）不变。
+- `FlowEngine.m`：方案2 一轮只发一次创建请求（禁用 12 秒内的重复提交），等服务器判定上限 90 秒；
+  “完成”30 秒没恢复可点则停并说明原因。
+- `AppDelegate.m`：面板第 4 行加 `NSPopUpButton`（方案1 回退重连 / 方案2 原地重提），
+  选择持久化到 `NSUserDefaults wow.strategy`，开跑时写进引擎；提示文案补上两方案含义。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+$ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
+  "CFBundleShortVersionString" => "0.2.16"
+```
+
+### UI 实测
+
+- 面板截图（AX 树 + 截图，v0.2.16）：第 4 行从左到右 `演练（不点击）` / `单步模式` / `方案1 回退重连`（pop up button）/ `执行一步`，
+  下拉框未截断、未与相邻控件重叠；提示行两行完整显示。
+- 权限行显示 `辅助功能 ✗ · 屏幕录制 ✗` —— 本次重建后 ad-hoc 签名变化，授权被撤销，需要用户重新勾选（与前几轮同因）。
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：方案2 的实机跑通需要用户操作真实 WoW；方案1 的“后退”仍依赖合成点击，不保证命中。
