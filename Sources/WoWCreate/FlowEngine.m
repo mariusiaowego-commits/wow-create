@@ -33,6 +33,12 @@
 @property (nonatomic, assign) BOOL namingBusy;
 @property (nonatomic, strong, nullable) NSDate *namingReadyAt;
 @property (nonatomic, strong, nullable) NSDate *namingSubmitNotBefore;
+@property (nonatomic, assign) NSInteger submitAttempts;
+@property (nonatomic, strong, nullable) NSDate *submitLastAt;
+@property (nonatomic, strong, nullable) NSDate *submitStartedAt;
+@property (nonatomic, assign) NSInteger dialogAttempts;
+@property (nonatomic, strong, nullable) NSDate *dialogLastAt;
+@property (nonatomic, assign) BOOL pendingBackout;
 @property (nonatomic, assign) pid_t windowPid;
 @property (nonatomic, assign) BOOL rulePvPClicked;
 @property (nonatomic, assign) BOOL dialogHandled;
@@ -41,7 +47,6 @@
 @property (nonatomic, assign, readwrite) NSInteger failureCount;
 @property (nonatomic, assign, readwrite) NSInteger actionCount;
 @property (nonatomic, strong, nullable) NSDate *submittedAt;
-@property (nonatomic, assign) NSInteger submitCount;
 @property (nonatomic, assign) BOOL submitButtonReady;
 
 @property (nonatomic, assign) NSInteger backoutRemaining;
@@ -162,6 +167,8 @@ static NSString *TextInputMethodName(TextInputMethod method) {
 }
 
 static const NSInteger kMaxNamingFillRetries = 2;
+static const NSInteger MaxSubmitAttempts = 6;
+static const NSInteger MaxDialogAttempts = 5;
 static const double kNameFieldChangeThreshold = 0.008;
 
 static NSString *CopyCurrentInputSourceID(void) {
@@ -246,7 +253,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.failureCount = 0;
   self.actionCount = 0;
   self.submittedAt = nil;
-  self.submitCount = 0;
   self.backoutRemaining = 0;
   self.backoutActive = NO;
   self.backoutStartedAt = nil;
@@ -381,6 +387,15 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 }
 
 - (void)didEnterScreen:(FlowScreen)screen from:(FlowScreen)previous {
+  if (previous == FlowScreenFailureDialog && self.pendingBackout) {
+    // 弹窗确认已关闭，这时才开始回退流程。
+    self.pendingBackout = NO;
+    self.backoutActive = YES;
+    self.backoutRemaining = 3;
+    self.backoutStartedAt = [NSDate date];
+    self.backoutLastScreen = screen;
+    self.backoutLastClickAt = [NSDate date];
+  }
   switch (screen) {
     case FlowScreenLogin:
       self.submittedAt = nil;
@@ -408,7 +423,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         self.namingBusy = NO;
         self.namingReadyAt = nil;
         self.namingSubmitNotBefore = nil;
-        self.submitCount = 0;
         self.submittedAt = nil;
       }
       break;
@@ -580,46 +594,58 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.namingReadyAt = nil;
       self.namingStep = 3;
       self.namingFillRetries = 0;
-      self.submitCount = 1;
       self.submittedAt = [NSDate date];
-      [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
-                              label:@"识别：命名界面 → 点击“完成”"
-                           cooldown:RandomBetween(2.4, 3.4)];
+      self.submitAttempts = 0;
+      self.submitStartedAt = [NSDate date];
+      [self submitNameWithAttempt:1];
       break;
     }
     default: {
+      // 状态驱动：界面没变且“完成”仍是红的 = 这次没生效，立刻换方式再来（有次数上限）。
       if (self.dryRun) return;
       if (!self.submittedAt) {
         self.submittedAt = [NSDate date];
         return;
       }
-      NSTimeInterval sinceSubmit = -self.submittedAt.timeIntervalSinceNow;
-      // “完成”变灰 = 服务器已收到请求，这时再点没有意义，只会刷屏式连点。
+      NSTimeInterval sinceAttempt = self.submitLastAt ? -self.submitLastAt.timeIntervalSinceNow : 0;
+      NSTimeInterval sinceStart = self.submitStartedAt ? -self.submitStartedAt.timeIntervalSinceNow : 0;
+      if (sinceAttempt < 2.5) return;
       if (!self.submitButtonReady) {
-        if (sinceSubmit > 45) {
-          [self stopWithStatus:@"“完成”已变灰但 45 秒内没有服务器回应，已停止"];
+        // 按钮变灰 = 服务器已收到请求，这时再点没有意义。
+        if (sinceStart > 60) {
+          [self stopWithStatus:@"“完成”已变灰但 60 秒内没有服务器回应，已停止"];
         }
         return;
       }
-      if (self.submitCount < 4) {
-        // 实测：紧跟粘贴的第一次点击会被游戏吞掉，3 秒后补一刀就生效；
-        // 再往后按服务器节奏等（服务器回阵营提示要 36–40 秒）。
-        static const NSTimeInterval kSubmitRetryDelay[] = {3.0, 20.0, 20.0};
-        NSTimeInterval need = kSubmitRetryDelay[MIN(self.submitCount - 1, 2)];
-        if (sinceSubmit <= need) return;
-        self.submitCount++;
-        self.submittedAt = [NSDate date];
-        [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
-                                label:[NSString stringWithFormat:@"命名界面未变化 → 重试“完成” (%ld/4)", (long)self.submitCount]
-                             cooldown:RandomBetween(3.0, 4.2)];
+      if (self.submitAttempts < MaxSubmitAttempts && sinceStart < 12.0) {
+        [self submitNameWithAttempt:self.submitAttempts + 1];
         return;
       }
-      if (sinceSubmit > 40) {
-        [self stopWithStatus:@"提交后 40 秒界面仍未变化，已停止（请检查是否被其他弹窗拦截）"];
+      if (sinceStart > 60) {
+        [self stopWithStatus:[NSString stringWithFormat:@"“完成”连续 %ld 次无响应，已停止", (long)MaxSubmitAttempts]];
       }
       break;
     }
   }
+}
+
+// 提交尝试：奇数次按 Enter（走 EditBox 的 OnEnterPressed，绕开鼠标），偶数次点“完成”。
+- (void)submitNameWithAttempt:(NSInteger)attempt {
+  self.submitAttempts = attempt;
+  self.submitLastAt = [NSDate date];
+  if (attempt % 2 == 1) {
+    [self emitStatus:[NSString stringWithFormat:@"命名界面 → 按 Enter 提交（第 %ld/%ld 次尝试）",
+                                                (long)attempt, (long)MaxSubmitAttempts]];
+    if (!self.dryRun) {
+      usleep((useconds_t)(RandomBetween(120, 240) * 1000));
+      [self postKeyCode:KeyCodeReturn];
+    }
+    return;
+  }
+  [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
+                          label:[NSString stringWithFormat:@"命名界面 → 点击“完成”（第 %ld/%ld 次尝试）",
+                                                      (long)attempt, (long)MaxSubmitAttempts]
+                       cooldown:RandomBetween(2.2, 2.8)];
 }
 
 - (void)retryNamingFillWithDetail:(NSString *)detail {
@@ -806,34 +832,41 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 }
 
 - (void)handleFailureDialog {
-  // 弹窗是 Lua 弹窗，按 Enter 在 WoW 里是“打开聊天输入框”，关不掉它，只能点“确定”。
-  if (self.dialogHandled) {
-    [self emitStatus:@"等待失败弹窗关闭…"];
+  // 弹窗是 Lua 弹窗：按 Enter 关不掉（WoW 里 Enter 是开聊天输入框），只能点“确定”。
+  // 状态驱动：弹窗还在就继续点“确定”，最多 MaxDialogAttempts 次，避免死循环。
+  if (!self.dialogHandled) {
+    self.dialogHandled = YES;
+    self.dialogAttempts = 0;
+    self.dialogLastAt = nil;
+    if (self.submittedAt) {
+      self.submittedAt = nil;
+      self.failureCount++;
+      if (self.failureCount >= MaxFailureCount) {
+        [self stopWithStatus:[NSString stringWithFormat:@"达到失败弹窗上限 %ld，已停止", (long)MaxFailureCount]];
+        return;
+      }
+      self.pendingBackout = YES;
+    }
+  }
+  if (self.dialogLastAt && -self.dialogLastAt.timeIntervalSinceNow < 1.5) {
+    [self emitStatus:@"等待阵营不平衡弹窗关闭…"];
     return;
   }
-  self.dialogHandled = YES;
-  if (!self.submittedAt) {
-    [self clickRedButtonInRegion:FlowRegionRect(FlowRegionDialogOkSearch)
-                            label:@"识别：非提交触发的弹窗 → 点击“确定”继续"
-                         cooldown:RandomBetween(1.0, 1.6)];
-    [self emitStatus:@"检测到非提交触发的弹窗，已点击“确定”并继续创建"];
+  if (self.dialogAttempts >= MaxDialogAttempts) {
+    [self stopWithStatus:[NSString stringWithFormat:@"阵营不平衡弹窗连续 %ld 次未关闭，已停止",
+                                                  (long)MaxDialogAttempts]];
     return;
   }
-  self.submittedAt = nil;
-  self.failureCount++;
-  if (self.failureCount >= MaxFailureCount) {
-    [self stopWithStatus:[NSString stringWithFormat:@"达到失败弹窗上限 %ld，已停止", (long)MaxFailureCount]];
-    return;
-  }
+  self.dialogAttempts++;
+  self.dialogLastAt = [NSDate date];
+  NSString *label = self.pendingBackout
+    ? [NSString stringWithFormat:@"阵营不平衡弹窗 → 点击“确定”关闭（%ld/%ld 次尝试，第 %ld 次失败）",
+                             (long)self.dialogAttempts, (long)MaxDialogAttempts, (long)self.failureCount]
+    : [NSString stringWithFormat:@"非提交触发的弹窗 → 点击“确定”（%ld/%ld 次尝试）",
+                             (long)self.dialogAttempts, (long)MaxDialogAttempts];
   [self clickRedButtonInRegion:FlowRegionRect(FlowRegionDialogOkSearch)
-                          label:[NSString stringWithFormat:@"识别：阵营不平衡弹窗 → 点击“确定”关闭（第 %ld 次失败）", (long)self.failureCount]
-                       cooldown:RandomBetween(1.4, 2.0)];
-  if (self.dryRun) return;
-  self.backoutRemaining = 3;
-  self.backoutActive = YES;
-  self.backoutStartedAt = [NSDate date];
-  self.backoutLastScreen = FlowScreenFailureDialog;
-  self.backoutLastClickAt = [NSDate date];
+                          label:label
+                       cooldown:RandomBetween(0.8, 1.2)];
 }
 
 - (void)handlePvPList {

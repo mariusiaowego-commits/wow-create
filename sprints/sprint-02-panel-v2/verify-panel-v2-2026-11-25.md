@@ -364,3 +364,40 @@ EditBox 没拿到焦点，随后按键全部落空。x 也没问题（框中心 
 ### failed / skipped
 
 - `skipped`：真实建号端到端需用户执行。
+
+## v0.2.13 — 状态驱动重试 + 用 Enter 提交（2026-11-25 21:58）
+
+### 用户反馈
+
+1. “完成”“弹窗确定”要**状态驱动**：识别出没点成功就继续点，不要定时重试；要有最大次数避免死循环。
+2. “完成”改用 Enter，鼠标点不靠谱。
+
+实测日志（v0.2.12）：
+```
+21:58:17 主名 ask 已填入（⌘V 粘贴 3.36%）
+21:58:20 副名 timemachine 已填入（⌘V 粘贴 5.74%）
+21:58:23 识别：命名界面 → 点击"完成"
+21:58:26 命名界面未变化 → 重试"完成" (2/4)
+```
+两次鼠标点击都没生效——命名输入框此时仍有焦点，第一次点击被输入框吃掉。
+
+### 改动
+
+- 提交尝试序列 `submitNameWithAttempt:`：奇数次 **按 Enter**（EditBox 的 OnEnterPressed，绕开鼠标），
+  偶数次点击实测红块。共最多 `MaxSubmitAttempts = 6` 次，全部集中在开始后的 12 秒内。
+- 判定“这次没生效”= 界面仍是命名界面 **且** “完成”仍是红色（按钮变灰 = 服务器已收到请求，此时不再点，只等到 60 秒）。
+- 尝试耗尽后进入耐心等待（最长 60 秒），超时给明确停止原因，不再无限重试。
+- 弹窗“确定”：每 1.5 秒点一次，最多 `MaxDialogAttempts = 5` 次；超限停止并说明原因。
+- 回退时机改为**弹窗确认关闭后**（`didEnterScreen` 检测到离开 FailureDialog 时才置 `backoutActive`），
+  此前是点完“确定”立刻进回退，弹窗还在就一路等到超时。
+- 删除不再使用的 `submitCount` 状态。
+
+### 数字
+
+- `./Scripts/build.sh` → `built: build/WoWCreate.app`
+- `./Scripts/test-classify.sh /tmp/wow-fixtures` → `12 passed, 0 failed, 0 skipped`
+- `plutil -p build/WoWCreate.app/Contents/Info.plist` → `CFBundleShortVersionString = 0.2.13`
+
+### failed / skipped
+
+- `skipped`：真实建号端到端需用户执行；Enter 是否被 EditBox 消费需实机确认（若 Enter 打开聊天框，鼠标点击会在下一步把聊天框关掉，属自愈）。
