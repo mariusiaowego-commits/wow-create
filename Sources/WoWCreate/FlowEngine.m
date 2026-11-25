@@ -457,6 +457,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   switch (self.namingStep) {
     case 0: {
       NSString *name = [self sanitizedName:self.mainName fallback:@"ask"];
+      if (self.dryRun) {
+        self.namingStep = 1;
+        [self emitStatus:[NSString stringWithFormat:@"识别：命名界面 → 演练填写主名 %@", name]];
+        [self pauseIfSingleStep];
+        break;
+      }
       self.namingBusy = YES;
       __weak FlowEngine *weakSelf = self;
       [self fillNameField:FlowPointNameMain
@@ -470,6 +476,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
                  if (success) {
                    engine.namingStep = 1;
                    [engine emitStatus:[NSString stringWithFormat:@"主名 %@ 已填入（%@）", name, detail]];
+                   [engine pauseIfSingleStep];
                  } else {
                    [engine retryNamingFillWithDetail:[NSString stringWithFormat:@"主名没填进去（%@）", detail]];
                  }
@@ -478,6 +485,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     }
     case 1: {
       NSString *name = [self sanitizedName:self.secondaryName fallback:@"timemachine"];
+      if (self.dryRun) {
+        self.namingStep = 2;
+        [self emitStatus:[NSString stringWithFormat:@"识别：命名界面 → 演练填写副名 %@", name]];
+        [self pauseIfSingleStep];
+        break;
+      }
       self.namingBusy = YES;
       __weak FlowEngine *weakSelf = self;
       [self fillNameField:FlowPointNameSecondary
@@ -492,6 +505,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
                    engine.namingStep = 2;
                    engine.namingReadyAt = nil;
                    [engine emitStatus:[NSString stringWithFormat:@"副名 %@ 已填入（%@）", name, detail]];
+                   [engine pauseIfSingleStep];
                  } else {
                    [engine retryNamingFillWithDetail:[NSString stringWithFormat:@"副名没填进去（%@）", detail]];
                  }
@@ -500,6 +514,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     }
     case 2: {
       // 两个字段都经像素校验确认有字，“完成”才会由灰变红；变红前再点也是空点。
+      if (self.dryRun) {
+        self.namingStep = 3;
+        self.submittedAt = [NSDate date];
+        [self clickPoint:FlowPointSubmit label:@"识别：命名界面 → 演练点击“完成”" cooldown:1.6];
+        break;
+      }
       if (!self.submitButtonReady) {
         if (!self.namingReadyAt) {
           self.namingReadyAt = [NSDate date];
@@ -521,6 +541,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       break;
     }
     default: {
+      if (self.dryRun) return;
       if (!self.submittedAt) {
         self.submittedAt = [NSDate date];
         return;
