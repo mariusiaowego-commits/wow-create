@@ -55,10 +55,16 @@ FlowScreen FlowClassifyScreen(FlowRatioBlock redRatio, FlowRatioBlock brightness
       redRatio(FlowRegionRect(FlowRegionHordeBanner)) < 0.20) {
     return FlowScreenFailureDialog;
   }
-  if (redRatio(FlowRegionRect(FlowRegionLoginButton)) > 0.40) return FlowScreenLogin;
+  // 角色模型的红袍/红衣会落进“重新连接”探测区（实测红袍时该区红色占比 0.51），
+  // 用左侧部落旗帜排除创建界面——创建界面有深红大色块，登录界面没有。
+  if (redRatio(FlowRegionRect(FlowRegionLoginButton)) > 0.40 &&
+      redRatio(FlowRegionRect(FlowRegionHordeBanner)) < 0.20) {
+    return FlowScreenLogin;
+  }
   // 未选中 PvP 时“选择”按钮是灰色禁用态，只能靠“取消”红 + 顶部没有姓名条来判定。
   if (redRatio(FlowRegionRect(FlowRegionRuleCancel)) > 0.35 &&
-      brightness(FlowRegionRect(FlowRegionNameField)) < 10.0) {
+      brightness(FlowRegionRect(FlowRegionNameField)) < 10.0 &&
+      redRatio(FlowRegionRect(FlowRegionHordeBanner)) < 0.20) {
     return FlowScreenRuleSet;
   }
   if (redRatio(FlowRegionRect(FlowRegionHordeBanner)) > 0.20) return FlowScreenCreation;

@@ -8,6 +8,7 @@
 | `character-list.png` | 普通服务器角色列表（顶部有“规则集”） |
 | `rule-set.png` | 规则集选择（PvP 卡片 + 取消/选择） |
 | `creation.png` | 角色创建（联盟/部落/职业） |
+| `creation-red-robe.png` | 角色创建（角色穿红袍，`LoginBtn` 区红色占比 0.51，易误判成登录界面） |
 | `naming.png` | 命名界面（主名/副名 + 完成） |
 | `failure-dialog.png` | 阵营不平衡弹窗（确定） |
 | `back-creation.png` | 弹窗关闭后第一次后退（角色创建） |

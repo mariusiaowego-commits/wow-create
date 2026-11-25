@@ -18,6 +18,7 @@ int main(int argc, const char *argv[]) {
       {"rule-set.png", FlowScreenRuleSet},
       {"rule-set-unselected.png", FlowScreenRuleSet},
       {"creation.png", FlowScreenCreation},
+      {"creation-red-robe.png", FlowScreenCreation},
       {"naming.png", FlowScreenNaming},
       {"naming-empty.png", FlowScreenNaming},
       {"failure-dialog.png", FlowScreenFailureDialog},

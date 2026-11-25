@@ -315,3 +315,52 @@ EditBox 没拿到焦点，随后按键全部落空。x 也没问题（框中心 
 - 提交后重试节奏 12s → 20s，最多 4 次，末次再等 40s 才判停。
 - “自定义外观”跳转判失败 5s → 18s（实测这一跳要 ~13s，5s 太急会白白回退重选职业）。
 - 弹窗按钮、底部按钮统一改“稳按”（先悬停 140–260ms，按住 120–190ms 再松开）。
+
+## v0.2.12 — 红袍误判登录界面 + “完成”第一次点击被吞（2026-11-25 21:47–21:50）
+
+### 问题 1：创建界面被识别成登录界面
+
+用户日志：
+```
+21:47:27 识别：角色创建 → 选择部落·亡灵
+21:47:30 识别：登录界面 → 点击"重新连接"      ← 误判
+```
+角色模型穿**红袍**，红色落在“重新连接”探测区 `FlowRegionLoginButton`（`0.425,0.503,0.148,0.040`）。
+
+实测各界面 `LoginBtn` 红色占比 / `HordeBanner` 红色占比：
+
+| 界面 | LoginBtn | HordeBanner |
+|---|---|---|
+| login.png / back-login.png | **0.82** | 0.00 |
+| creation.png（绿袍） | 0.04 | **0.51** |
+| creation-red-robe.png（真实红袍） | **0.51** | **0.49** |
+| naming / rule-set / 列表 | 0.00 | 0.00 |
+
+修复：登录判据与规则集判据都追加 `redRatio(HordeBanner) < 0.20` 护栏（创建界面有深红部落大色块，登录界面没有）。
+新夹具 `creation-red-robe.png`（用户 21:47 桌面截图裁出 2167×1409，裁剪对齐校验：后退按钮 0.1181 / 完成按钮 0.8820，
+与 fixture 的 0.1180 / 0.8813 一致）。
+
+### 问题 2：“完成”第一次点击总是没反应
+
+用户日志：
+```
+21:50:16 副名：试 ⌘V 粘贴
+21:50:17 副名 timemachine 已填入（⌘V 粘贴 5.74%）
+21:50:17 识别：命名界面 → 点击"完成"     ← 零间隔
+```
+副名粘贴完成到点击“完成”**间隔 0 秒**，此时游戏还在提交输入框，第一次鼠标点击被吞掉。
+
+修复：
+- 副名填完后 `namingSubmitNotBefore = now + 2.5s`，到点才允许点“完成”。
+- 提交重试节奏改为 `{3s, 20s, 20s}`：第一次没反应就 3 秒后补一刀（实测第二次点击即生效），
+  之后仍按服务器 36–40 秒的节奏耐心等，最多 4 次点击。
+
+### 数字
+
+- `./Scripts/build.sh` → `built: build/WoWCreate.app`
+- `./Scripts/test-classify.sh /tmp/wow-fixtures` → `12 passed, 0 failed, 0 skipped`（新增 creation-red-robe.png）
+- `plutil -p build/WoWCreate.app/Contents/Info.plist` → `CFBundleShortVersionString = 0.2.12`
+
+### failed / skipped
+
+- `skipped`：真实建号端到端需用户执行。

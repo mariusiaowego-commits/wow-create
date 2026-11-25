@@ -32,6 +32,7 @@
 @property (nonatomic, assign) NSInteger namingFillRetries;
 @property (nonatomic, assign) BOOL namingBusy;
 @property (nonatomic, strong, nullable) NSDate *namingReadyAt;
+@property (nonatomic, strong, nullable) NSDate *namingSubmitNotBefore;
 @property (nonatomic, assign) pid_t windowPid;
 @property (nonatomic, assign) BOOL rulePvPClicked;
 @property (nonatomic, assign) BOOL dialogHandled;
@@ -406,6 +407,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         self.namingFillRetries = 0;
         self.namingBusy = NO;
         self.namingReadyAt = nil;
+        self.namingSubmitNotBefore = nil;
         self.submitCount = 0;
         self.submittedAt = nil;
       }
@@ -542,6 +544,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
                  if (success) {
                    engine.namingStep = 2;
                    engine.namingReadyAt = nil;
+                   // 粘贴后立刻点“完成”会被游戏吞掉（输入框还在提交中），先等它落地。
+                   engine.namingSubmitNotBefore = [NSDate dateWithTimeIntervalSinceNow:2.5];
                    [engine emitStatus:[NSString stringWithFormat:@"副名 %@ 已填入（%@）", name, detail]];
                    [engine pauseIfSingleStep];
                  } else {
@@ -557,6 +561,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         self.submittedAt = [NSDate date];
         [self clickPoint:FlowPointSubmit label:@"识别：命名界面 → 演练点击“完成”" cooldown:1.6];
         break;
+      }
+      if (self.namingSubmitNotBefore && self.namingSubmitNotBefore.timeIntervalSinceNow > 0) {
+        return;
       }
       if (!self.submitButtonReady) {
         if (!self.namingReadyAt) {
@@ -595,8 +602,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         return;
       }
       if (self.submitCount < 4) {
-        // 服务器实测要 36–40 秒才回阵营提示，太急着重连点只是重复提交。
-        if (sinceSubmit <= 20) return;
+        // 实测：紧跟粘贴的第一次点击会被游戏吞掉，3 秒后补一刀就生效；
+        // 再往后按服务器节奏等（服务器回阵营提示要 36–40 秒）。
+        static const NSTimeInterval kSubmitRetryDelay[] = {3.0, 20.0, 20.0};
+        NSTimeInterval need = kSubmitRetryDelay[MIN(self.submitCount - 1, 2)];
+        if (sinceSubmit <= need) return;
         self.submitCount++;
         self.submittedAt = [NSDate date];
         [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
