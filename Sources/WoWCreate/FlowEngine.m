@@ -43,6 +43,7 @@ static const NSInteger MaxActionCount = 400;
 static const NSInteger MaxFailureCount = 40;
 static const NSInteger MaxCycleCount = 30;
 static const NSTimeInterval MaxRunDuration = 1800.0;
+static const CGKeyCode KeyCodeReturn = 36;
 
 static double RandomBetween(double low, double high) {
   return low + (high - low) * (double)arc4random_uniform(10001) / 10000.0;
@@ -402,9 +403,8 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   }
   self.dialogHandled = YES;
   if (!self.submittedAt) {
-    [self clickRegion:FlowRegionDialogOk
-                label:@"识别：非提交触发的弹窗 → 点击“确定”继续"
-              cooldown:RandomBetween(1.0, 1.6)];
+    [self pressReturnWithLabel:@"识别：非提交触发的弹窗 → 按 Enter 继续"
+                      cooldown:RandomBetween(1.0, 1.6)];
     [self emitStatus:@"检测到非提交触发的弹窗，已关闭并继续创建"];
     return;
   }
@@ -414,9 +414,8 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     [self stopWithStatus:[NSString stringWithFormat:@"达到失败弹窗上限 %ld，已停止", (long)MaxFailureCount]];
     return;
   }
-  [self clickRegion:FlowRegionDialogOk
-              label:[NSString stringWithFormat:@"识别：阵营不平衡弹窗 → 点击“确定”（第 %ld 次失败）", (long)self.failureCount]
-            cooldown:RandomBetween(1.8, 2.4)];
+  [self pressReturnWithLabel:[NSString stringWithFormat:@"识别：阵营不平衡弹窗 → 按 Enter 关闭（第 %ld 次失败）", (long)self.failureCount]
+                    cooldown:RandomBetween(1.8, 2.4)];
   if (self.dryRun) return;
   self.backoutRemaining = 3;
   self.backoutActive = YES;
@@ -503,6 +502,24 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     self.windowBounds.origin.y + self.windowBounds.size.height * normalized.y
   );
   [self postMouseAtPoint:global];
+  self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:cooldown];
+  [self pauseIfSingleStep];
+}
+
+- (void)pressReturnWithLabel:(NSString *)label cooldown:(NSTimeInterval)cooldown {
+  if (self.dryRun) {
+    [self emitStatus:[NSString stringWithFormat:@"%@｜演练，不按键", label]];
+    self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:1.6];
+    return;
+  }
+  self.actionCount++;
+  if (self.actionCount > MaxActionCount) {
+    [self stopWithStatus:[NSString stringWithFormat:@"达到操作上限 %ld，已停止", (long)MaxActionCount]];
+    return;
+  }
+  [self emitStatus:label];
+  usleep((useconds_t)(RandomBetween(150, 350) * 1000));
+  [self postKeyCode:KeyCodeReturn];
   self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:cooldown];
   [self pauseIfSingleStep];
 }

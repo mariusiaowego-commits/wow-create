@@ -10,7 +10,7 @@ created: 2026-11-25
 ## 命令与输出
 
 - `./Scripts/build.sh` → `built: build/WoWCreate.app`。
-- `PlistBuddy -c 'Print :CFBundleShortVersionString'` → `0.2.3`。
+- `PlistBuddy -c 'Print :CFBundleShortVersionString'` → `0.2.4`。
 - `./Scripts/test-classify.sh /tmp/wow-fixtures` → `9 passed, 0 failed, 0 skipped`。
 
 ## UI 实测
@@ -29,6 +29,8 @@ created: 2026-11-25
 - 运行期间面板 `orderFrontRegardless` 常驻；0.2.3 起任何失焦/点击都不再自动收起，仅手动关闭。
 - 弹窗识别：`redRatio(DialogOk) > 0.30` 且 `brightness(NameField) < 45`；非提交触发的弹窗只关闭、不记失败。
 - 拟人点击：犹豫 120–380ms；弧线 7–13 步；20% 旁移再回；25% 过冲 16px 后修正；落点 ±5px 抖动；按住 55–130ms。
+- 弹窗确定改为 Enter（`KeyCodeReturn`）：录像实测 1156×748 窗口下“确定”按钮归一化 y 0.535–0.565，
+  原点击点 0.5576 贴近下沿；Enter 不依赖坐标。录像手动流程为 后退×2 → 登录 → 重新连接，与回退状态机一致。
 
 ## 数字
 
