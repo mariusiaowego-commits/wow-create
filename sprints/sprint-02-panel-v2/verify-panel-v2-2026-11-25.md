@@ -129,3 +129,42 @@ EditBox 没拿到焦点，随后按键全部落空。x 也没问题（框中心 
 - `skipped`：真实建号端到端（需用户在 WoW 在线时执行；本轮未替用户点击游戏）。
 - 已知：用户会频繁调整 WoW 窗口尺寸，坐标按归一化比例给出，实测在 830×547 / 935×612 / 1156×748 / 2213×1410
   四种窗口下归类判据一致；姓名框这类小控件用“完成按钮变红”做闭环校验。
+
+## v0.2.8 — 姓名输入不生效（2026-11-25 晚）
+
+### 结论
+
+失败不在坐标：v0.2.7 已点框中心 `(0.372,0.106)` / `(0.612,0.106)`，点击后游戏鼠标变 I-beam，
+但字符始终没进 EditBox。实测机当前输入源是 `com.apple.inputmethod.SCIM.ITABC`（简体拼音），
+合成按键先被输入法接走，最符合“字段全空、`完成` 一直灰”的表现。
+
+### 改动（`Sources/WoWCreate/FlowEngine.m`）
+
+- 新增 `TextInputMethod`，按侵入性从低到高逐个尝试并逐个校验：
+  1. `Unicode 注入`：键码 + `CGEventKeyboardSetUnicodeString`
+  2. `键码直发`：v0.2.7 原有路径
+  3. `⌘V 粘贴`：写剪贴板后发 keycode 9 + Command
+  4. `⌃V 粘贴`：同键 + Control（WoW EditBox 两种都认）
+  5. `切 ABC 后键码`：`TISSelectInputSource` 临时切到 `com.apple.keylayout.US`，输入完切回
+  6. `定向进程键码`：`CGEventPostToPid`
+- 校验闭环：清空字段 → 采基线截图 → 输入 → 0.34s 后再截图 → 输入框区域（`x±0.10, y±0.024`）
+  像素变化率 `changeRatioInRect` ≥ `0.008` 判成功；不达标换下一种方式。
+- 命中方式写入 `NSUserDefaults` 键 `wow.nameInputMethod`，下次优先使用；日志打印“方式 + 变化率”。
+- 点击改为连点两次（首击可能只激活窗口）；基线在清空之后采集，避免重填同名字被判“无变化”。
+- 剪贴板用完还原原内容；整体重填上限 2 次（`kMaxNamingFillRetries`）。
+
+### 数字
+
+- `./Scripts/build.sh` → `built: build/WoWCreate.app`（1 warning，`NSApplicationActivateIgnoringOtherApps` 弃用，既有）。
+- `plutil -p build/WoWCreate.app/Contents/Info.plist` → `CFBundleShortVersionString = 0.2.8`，`CFBundleVersion = b04840f-dirty`。
+- `./Scripts/test-classify.sh /tmp/wow-fixtures` → `11 passed, 0 failed, 0 skipped`。
+- 输入源实测：`defaults read ~/Library/Preferences/com.apple.HIToolbox.plist AppleSelectedInputSources` → `KeyboardLayout Name = U.S.`（用户已切英文）。
+
+### UI 实测
+
+- 重启后 `WoWCreate` PID 95052；`tccutil reset Accessibility/ScreenCapture local.wowcreate.app` 后需用户重新勾选两项权限。
+
+### failed / skipped
+
+- `skipped`：真实建号端到端（用户手动执行）。成功判定仍是“提交后回到角色列表”的保守近似。
+- `failed`：本轮无法从 CLI 验证按键注入（终端进程 `AXIsProcessTrusted=0`），只能由 App 自带日志回报生效方式。

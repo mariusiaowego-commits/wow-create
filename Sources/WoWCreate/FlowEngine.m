@@ -3,6 +3,7 @@
 #import "ScreenCapture.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
 #import <math.h>
 
 @interface FlowEngine ()
@@ -27,6 +28,9 @@
 @property (nonatomic, assign) NSInteger creationRetries;
 @property (nonatomic, assign) NSInteger namingStep;
 @property (nonatomic, assign) NSInteger namingFillRetries;
+@property (nonatomic, assign) BOOL namingBusy;
+@property (nonatomic, strong, nullable) NSDate *namingReadyAt;
+@property (nonatomic, assign) pid_t windowPid;
 @property (nonatomic, assign) BOOL rulePvPClicked;
 @property (nonatomic, assign) BOOL dialogHandled;
 @property (nonatomic, assign) BOOL singleStepPaused;
@@ -105,6 +109,59 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   }
 }
 
+// 命名输入失败的根因是按键被输入法/游戏窗口吞掉，单靠一种注入方式无法判断。
+// 这里按“侵入性从低到高”排列，逐个尝试并用像素差异判定字符是否真的进了输入框。
+typedef NS_ENUM(NSInteger, TextInputMethod) {
+  TextInputMethodUnicodeHID = 0,
+  TextInputMethodKeycodeHID,
+  TextInputMethodPasteCommand,
+  TextInputMethodPasteControl,
+  TextInputMethodUSLayoutKeycode,
+  TextInputMethodKeycodeToPid,
+  TextInputMethodCount,
+};
+
+static NSString *TextInputMethodName(TextInputMethod method) {
+  switch (method) {
+    case TextInputMethodUnicodeHID: return @"Unicode 注入";
+    case TextInputMethodKeycodeHID: return @"键码直发";
+    case TextInputMethodPasteCommand: return @"⌘V 粘贴";
+    case TextInputMethodPasteControl: return @"⌃V 粘贴";
+    case TextInputMethodUSLayoutKeycode: return @"切 ABC 后键码";
+    case TextInputMethodKeycodeToPid: return @"定向进程键码";
+    default: return @"未知方式";
+  }
+}
+
+static const NSInteger kMaxNamingFillRetries = 2;
+static const double kNameFieldChangeThreshold = 0.008;
+
+static NSString *CopyCurrentInputSourceID(void) {
+  TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+  if (!source) return nil;
+  CFTypeRef value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+  NSString *identifier = value ? [(__bridge NSString *)value copy] : nil;
+  CFRelease(source);
+  return identifier;
+}
+
+// 把输入源切到指定 ID；previousID 回传切换前的 ID（无需切换时为 nil）。
+static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
+  if (previousID) *previousID = nil;
+  NSString *current = CopyCurrentInputSourceID();
+  if ([current isEqualToString:identifier]) return NO;
+  if (previousID) *previousID = current;
+  NSArray *sources = CFBridgingRelease(TISCreateInputSourceList(NULL, false));
+  for (id item in sources) {
+    TISInputSourceRef source = (__bridge TISInputSourceRef)item;
+    NSString *value = (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+    if ([value isEqualToString:identifier]) {
+      return TISSelectInputSource(source) == noErr;
+    }
+  }
+  return NO;
+}
+
 @implementation FlowEngine
 
 - (instancetype)init {
@@ -151,6 +208,9 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   self.creationRetries = 0;
   self.namingStep = 0;
   self.namingFillRetries = 0;
+  self.namingBusy = NO;
+  self.namingReadyAt = nil;
+  self.windowPid = 0;
   self.rulePvPClicked = NO;
   self.dialogHandled = NO;
   self.singleStepPaused = NO;
@@ -209,6 +269,7 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     return;
   }
   self.windowBounds = snapshot.bounds;
+  self.windowPid = snapshot.pid;
 
   if (![self isTargetFrontmost]) {
     if (self.panelOpen && [self isOwnAppFrontmost]) {
@@ -311,6 +372,8 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
       if (previous != FlowScreenNaming && !self.submittedAt) {
         self.namingStep = 0;
         self.namingFillRetries = 0;
+        self.namingBusy = NO;
+        self.namingReadyAt = nil;
         self.submitCount = 0;
         self.submittedAt = nil;
       }
@@ -390,58 +453,67 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
 }
 
 - (void)handleNaming {
-  // 输入框在窗口顶部，随窗口尺寸/比例有 ±0.01 的偏移；填不进去时换一行 y 重试。
-  static const double kNameFieldY[] = {0.1060, 0.0960, 0.1160, 0.0860};
-  NSInteger attempt = MIN(self.namingFillRetries, 3);
-  CGPoint mainPoint = FlowPointValue(FlowPointNameMain);
-  CGPoint secondaryPoint = FlowPointValue(FlowPointNameSecondary);
-  mainPoint.y = kNameFieldY[attempt];
-  secondaryPoint.y = kNameFieldY[attempt];
+  if (self.namingBusy) return;
   switch (self.namingStep) {
-    case 0:
-      self.namingStep = 1;
-      [self clickPointValue:mainPoint
-                  precision:YES
-                      label:@"识别：命名界面 → 点击主名输入框"
-                   cooldown:RandomBetween(0.5, 0.8)];
-      break;
-    case 1: {
-      self.namingStep = 2;
+    case 0: {
       NSString *name = [self sanitizedName:self.mainName fallback:@"ask"];
-      [self replaceText:name];
-      [self emitStatus:[NSString stringWithFormat:@"识别：命名界面 → 填写主名 %@", name]];
-      [self pauseIfSingleStep];
+      self.namingBusy = YES;
+      __weak FlowEngine *weakSelf = self;
+      [self fillNameField:FlowPointNameMain
+                     text:name
+               fieldLabel:@"主名"
+               completion:^(BOOL success, NSString *detail) {
+                 FlowEngine *engine = weakSelf;
+                 if (!engine) return;
+                 engine.namingBusy = NO;
+                 if (!engine.isRunning) return;
+                 if (success) {
+                   engine.namingStep = 1;
+                   [engine emitStatus:[NSString stringWithFormat:@"主名 %@ 已填入（%@）", name, detail]];
+                 } else {
+                   [engine retryNamingFillWithDetail:[NSString stringWithFormat:@"主名没填进去（%@）", detail]];
+                 }
+               }];
       break;
     }
-    case 2:
-      self.namingStep = 3;
-      [self clickPointValue:secondaryPoint
-                  precision:YES
-                      label:@"识别：命名界面 → 点击副名输入框"
-                   cooldown:RandomBetween(0.5, 0.8)];
-      break;
-    case 3: {
-      self.namingStep = 4;
+    case 1: {
       NSString *name = [self sanitizedName:self.secondaryName fallback:@"timemachine"];
-      [self replaceText:name];
-      [self emitStatus:[NSString stringWithFormat:@"识别：命名界面 → 填写副名 %@", name]];
-      [self pauseIfSingleStep];
+      self.namingBusy = YES;
+      __weak FlowEngine *weakSelf = self;
+      [self fillNameField:FlowPointNameSecondary
+                     text:name
+               fieldLabel:@"副名"
+               completion:^(BOOL success, NSString *detail) {
+                 FlowEngine *engine = weakSelf;
+                 if (!engine) return;
+                 engine.namingBusy = NO;
+                 if (!engine.isRunning) return;
+                 if (success) {
+                   engine.namingStep = 2;
+                   engine.namingReadyAt = nil;
+                   [engine emitStatus:[NSString stringWithFormat:@"副名 %@ 已填入（%@）", name, detail]];
+                 } else {
+                   [engine retryNamingFillWithDetail:[NSString stringWithFormat:@"副名没填进去（%@）", detail]];
+                 }
+               }];
       break;
     }
-    case 4: {
-      // “完成”在名字合法前是灰色禁用态，只有变红才说明两个名字真的填进去了。
+    case 2: {
+      // 两个字段都经像素校验确认有字，“完成”才会由灰变红；变红前再点也是空点。
       if (!self.submitButtonReady) {
-        self.namingFillRetries++;
-        if (self.namingFillRetries <= 3) {
-          self.namingStep = 0;
-          [self emitStatus:[NSString stringWithFormat:@"姓名未生效（“完成”未激活）→ 重新填写（第 %ld 次）",
-                                                      (long)self.namingFillRetries]];
-          break;
+        if (!self.namingReadyAt) {
+          self.namingReadyAt = [NSDate date];
+          [self emitStatus:@"名字已填入，等待“完成”激活…"];
+          return;
         }
-        [self stopWithStatus:@"连续 3 次填写姓名后“完成”仍未激活，已停止"];
-        break;
+        if (-self.namingReadyAt.timeIntervalSinceNow > 4.0) {
+          self.namingReadyAt = nil;
+          [self retryNamingFillWithDetail:@"两个名字都有字但“完成”仍未激活"];
+        }
+        return;
       }
-      self.namingStep = 5;
+      self.namingReadyAt = nil;
+      self.namingStep = 3;
       self.namingFillRetries = 0;
       self.submitCount = 1;
       self.submittedAt = [NSDate date];
@@ -467,6 +539,192 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
       break;
     }
   }
+}
+
+- (void)retryNamingFillWithDetail:(NSString *)detail {
+  self.namingFillRetries++;
+  if (self.namingFillRetries > kMaxNamingFillRetries) {
+    [self stopWithStatus:[NSString stringWithFormat:@"%@；所有输入方式均未生效，已停止", detail]];
+    return;
+  }
+  self.namingStep = 0;
+  self.namingReadyAt = nil;
+  [self emitStatus:[NSString stringWithFormat:@"%@ → 整体重填（第 %ld 次）",
+                                              detail, (long)self.namingFillRetries]];
+}
+
+- (void)fillNameField:(FlowPoint)point
+                 text:(NSString *)text
+           fieldLabel:(NSString *)fieldLabel
+           completion:(void (^)(BOOL success, NSString *detail))completion {
+  if (self.dryRun || text.length == 0) {
+    self.typing = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      self.typing = NO;
+      completion(NO, @"演练跳过");
+    });
+    return;
+  }
+  self.typing = YES;
+  __weak FlowEngine *weakSelf = self;
+  dispatch_async(self.inputQueue, ^{
+    FlowEngine *engine = weakSelf;
+    if (!engine) return;
+    BOOL success = NO;
+    NSMutableArray<NSString *> *attempts = [NSMutableArray array];
+    CGPoint normalized = FlowPointValue(point);
+    CGRect fieldRect = CGRectMake(normalized.x - 0.10, normalized.y - 0.024, 0.20, 0.048);
+    NSString *clipboardBackup = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    pid_t pid = engine.windowPid;
+
+    if (engine.isRunning && [engine isTargetFrontmost]) {
+      // 第一下点击可能只激活窗口，第二下才真正落在输入框上；对输入框重复点击无副作用。
+      for (int index = 0; index < 2; index++) {
+        [engine clickNormalizedPoint:normalized];
+        usleep((useconds_t)(RandomBetween(110, 190) * 1000));
+      }
+      usleep(300 * 1000);
+      [engine clearFocusedField];
+      usleep(160 * 1000);
+
+      WindowSnapshot *baseline = [engine.capture snapshotForTargetAlias:engine.processName];
+      NSInteger preferred = [[NSUserDefaults standardUserDefaults] integerForKey:@"wow.nameInputMethod"];
+      if (preferred < 0 || preferred >= TextInputMethodCount) preferred = 0;
+
+      for (NSInteger offset = 0; offset < TextInputMethodCount && !success; offset++) {
+        if (!engine.isRunning) break;
+        TextInputMethod method = (TextInputMethod)((preferred + offset) % TextInputMethodCount);
+        if (offset > 0) {
+          [engine clearFocusedField];
+          usleep(140 * 1000);
+        }
+        [engine emitStatus:[NSString stringWithFormat:@"%@：试 %@", fieldLabel, TextInputMethodName(method)]];
+        [engine typeText:text method:method pid:pid];
+        usleep(340 * 1000);
+
+        WindowSnapshot *after = [engine.capture snapshotForTargetAlias:engine.processName];
+        double ratio = [engine.capture changeRatioInRect:fieldRect from:baseline.image to:after.image];
+        [attempts addObject:[NSString stringWithFormat:@"%@ %.2f%%", TextInputMethodName(method), ratio * 100.0]];
+        if (ratio >= kNameFieldChangeThreshold) {
+          success = YES;
+          [[NSUserDefaults standardUserDefaults] setInteger:method forKey:@"wow.nameInputMethod"];
+        }
+      }
+      if (!success) [engine clearFocusedField];
+    } else {
+      [attempts addObject:@"WoW 不在前台，未输入"];
+    }
+
+    if (clipboardBackup) {
+      NSPasteboard *board = NSPasteboard.generalPasteboard;
+      [board clearContents];
+      [board setString:clipboardBackup forType:NSPasteboardTypeString];
+    }
+
+    NSString *detail = success ? attempts.lastObject : [attempts componentsJoinedByString:@"、"];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      engine.typing = NO;
+      completion(success, detail);
+    });
+  });
+}
+
+- (void)clickNormalizedPoint:(CGPoint)normalized {
+  CGPoint global = CGPointMake(
+    self.windowBounds.origin.x + self.windowBounds.size.width * normalized.x,
+    self.windowBounds.origin.y + self.windowBounds.size.height * normalized.y
+  );
+  [self postMouseAtPoint:global jitter:2.0];
+}
+
+- (void)clearFocusedField {
+  [self postCommandKeyCode:0];
+  usleep(70 * 1000);
+  for (int index = 0; index < 24; index++) {
+    [self postKeyCode:51];
+    usleep(8 * 1000);
+  }
+  for (int index = 0; index < 24; index++) {
+    [self postKeyCode:117];
+    usleep(8 * 1000);
+  }
+}
+
+- (void)typeText:(NSString *)text method:(TextInputMethod)method pid:(pid_t)pid {
+  switch (method) {
+    case TextInputMethodUnicodeHID: {
+      for (NSUInteger index = 0; index < text.length; index++) {
+        unichar character = [text characterAtIndex:index];
+        CGKeyCode keyCode = KeyCodeForCharacter(character);
+        [self postUnicodeKeyCode:(keyCode == UINT16_MAX ? 0 : keyCode) character:character toPid:0];
+        usleep((useconds_t)(RandomBetween(85, 150) * 1000));
+      }
+      break;
+    }
+    case TextInputMethodKeycodeHID: {
+      for (NSUInteger index = 0; index < text.length; index++) {
+        unichar character = [text characterAtIndex:index];
+        CGKeyCode keyCode = KeyCodeForCharacter(character);
+        if (keyCode == UINT16_MAX) {
+          [self postUnicodeKeyCode:0 character:character toPid:0];
+        } else {
+          [self postKeyCode:keyCode];
+        }
+        usleep((useconds_t)(RandomBetween(85, 150) * 1000));
+      }
+      break;
+    }
+    case TextInputMethodPasteCommand:
+      [self pasteText:text flags:kCGEventFlagMaskCommand];
+      break;
+    case TextInputMethodPasteControl:
+      [self pasteText:text flags:kCGEventFlagMaskControl];
+      break;
+    case TextInputMethodUSLayoutKeycode: {
+      NSString *previous = nil;
+      SelectInputSource(@"com.apple.keylayout.US", &previous);
+      usleep(260 * 1000);
+      for (NSUInteger index = 0; index < text.length; index++) {
+        unichar character = [text characterAtIndex:index];
+        CGKeyCode keyCode = KeyCodeForCharacter(character);
+        if (keyCode == UINT16_MAX) {
+          [self postUnicodeKeyCode:0 character:character toPid:0];
+        } else {
+          [self postKeyCode:keyCode];
+        }
+        usleep((useconds_t)(RandomBetween(85, 150) * 1000));
+      }
+      usleep(120 * 1000);
+      if (previous.length > 0) SelectInputSource(previous, NULL);
+      break;
+    }
+    case TextInputMethodKeycodeToPid: {
+      for (NSUInteger index = 0; index < text.length; index++) {
+        unichar character = [text characterAtIndex:index];
+        CGKeyCode keyCode = KeyCodeForCharacter(character);
+        [self postKeyCode:(keyCode == UINT16_MAX ? 0 : keyCode) toPid:pid];
+        usleep((useconds_t)(RandomBetween(85, 150) * 1000));
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+- (void)pasteText:(NSString *)text flags:(CGEventFlags)flags {
+  NSPasteboard *board = NSPasteboard.generalPasteboard;
+  [board clearContents];
+  [board setString:text forType:NSPasteboardTypeString];
+  usleep(90 * 1000);
+  CGEventRef down = CGEventCreateKeyboardEvent(NULL, 9, true);
+  CGEventSetFlags(down, flags);
+  CGEventRef up = CGEventCreateKeyboardEvent(NULL, 9, false);
+  CGEventSetFlags(up, flags);
+  CGEventPost(kCGHIDEventTap, down);
+  CGEventPost(kCGHIDEventTap, up);
+  CFRelease(down);
+  CFRelease(up);
 }
 
 - (void)handleFailureDialog {
@@ -627,47 +885,6 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   return cleaned.length > 0 ? cleaned : fallback;
 }
 
-- (void)replaceText:(NSString *)text {
-  if (self.dryRun || text.length == 0) return;
-  self.typing = YES;
-  __weak FlowEngine *weakSelf = self;
-  dispatch_async(self.inputQueue, ^{
-    FlowEngine *engine = weakSelf;
-    if (!engine) return;
-    if (!engine.isRunning || ![engine isTargetFrontmost]) {
-      dispatch_async(dispatch_get_main_queue(), ^{ engine.typing = NO; });
-      return;
-    }
-    [engine postCommandKeyCode:0];
-    usleep(70 * 1000);
-    for (int i = 0; i < 20; i++) {
-      if (!engine.isRunning) break;
-      [engine postKeyCode:51];
-      usleep(14 * 1000);
-    }
-    for (int i = 0; i < 20; i++) {
-      if (!engine.isRunning) break;
-      [engine postKeyCode:117];
-      usleep(14 * 1000);
-    }
-    for (NSUInteger i = 0; i < text.length; i++) {
-      if (!engine.isRunning) break;
-      if (![engine isTargetFrontmost]) break;
-      unichar character = [text characterAtIndex:i];
-      CGKeyCode keyCode = KeyCodeForCharacter(character);
-      if (keyCode == UINT16_MAX) {
-        [engine postUnicodeCharacter:character];
-      } else {
-        [engine postKeyCode:keyCode];
-      }
-      usleep((useconds_t)(RandomBetween(90, 170) * 1000));
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      engine.typing = NO;
-    });
-  });
-}
-
 - (void)postCommandKeyCode:(CGKeyCode)keyCode {
   CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
   CGEventSetFlags(down, kCGEventFlagMaskCommand);
@@ -725,23 +942,42 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   return [self isOwnApplication:NSWorkspace.sharedWorkspace.frontmostApplication];
 }
 
-- (void)postUnicodeCharacter:(unichar)character {
-  UniChar buffer[1] = {character};
-  CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
-  CGEventKeyboardSetUnicodeString(down, 1, buffer);
-  CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
-  CGEventKeyboardSetUnicodeString(up, 1, buffer);
+- (void)postKeyCode:(CGKeyCode)keyCode {
+  CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
+  CGEventRef up = CGEventCreateKeyboardEvent(NULL, keyCode, false);
   CGEventPost(kCGHIDEventTap, down);
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);
 }
 
-- (void)postKeyCode:(CGKeyCode)keyCode {
+- (void)postKeyCode:(CGKeyCode)keyCode toPid:(pid_t)pid {
   CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
   CGEventRef up = CGEventCreateKeyboardEvent(NULL, keyCode, false);
-  CGEventPost(kCGHIDEventTap, down);
-  CGEventPost(kCGHIDEventTap, up);
+  if (pid > 0) {
+    CGEventPostToPid(pid, down);
+    CGEventPostToPid(pid, up);
+  } else {
+    CGEventPost(kCGHIDEventTap, down);
+    CGEventPost(kCGHIDEventTap, up);
+  }
+  CFRelease(down);
+  CFRelease(up);
+}
+
+- (void)postUnicodeKeyCode:(CGKeyCode)keyCode character:(unichar)character toPid:(pid_t)pid {
+  UniChar buffer[1] = {character};
+  CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
+  CGEventKeyboardSetUnicodeString(down, 1, buffer);
+  CGEventRef up = CGEventCreateKeyboardEvent(NULL, keyCode, false);
+  CGEventKeyboardSetUnicodeString(up, 1, buffer);
+  if (pid > 0) {
+    CGEventPostToPid(pid, down);
+    CGEventPostToPid(pid, up);
+  } else {
+    CGEventPost(kCGHIDEventTap, down);
+    CGEventPost(kCGHIDEventTap, up);
+  }
   CFRelease(down);
   CFRelease(up);
 }

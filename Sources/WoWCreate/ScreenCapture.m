@@ -251,4 +251,56 @@ static BOOL StringMatchesTarget(NSString *value, NSString *targetAlias, BOOL all
   }];
   return boxes;
 }
+
+- (double)changeRatioInRect:(CGRect)rect from:(CGImageRef)before to:(CGImageRef)after {
+  if (!before || !after) return 0.0;
+  size_t width = CGImageGetWidth(before);
+  size_t height = CGImageGetHeight(before);
+  CGRect pixelRect = CGRectMake(
+    rect.origin.x * width,
+    rect.origin.y * height,
+    rect.size.width * width,
+    rect.size.height * height
+  );
+  CGImageRef cropA = CGImageCreateWithImageInRect(before, pixelRect);
+  CGImageRef cropB = CGImageCreateWithImageInRect(after, pixelRect);
+  if (!cropA || !cropB) {
+    if (cropA) CGImageRelease(cropA);
+    if (cropB) CGImageRelease(cropB);
+    return 0.0;
+  }
+
+  size_t cropWidth = CGImageGetWidth(cropA);
+  size_t cropHeight = CGImageGetHeight(cropA);
+  size_t bytesPerRow = cropWidth * 4;
+  NSMutableData *bufferA = [NSMutableData dataWithLength:bytesPerRow * cropHeight];
+  NSMutableData *bufferB = [NSMutableData dataWithLength:bytesPerRow * cropHeight];
+  CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+  CGContextRef contextA = CGBitmapContextCreate(
+    bufferA.mutableBytes, cropWidth, cropHeight, 8, bytesPerRow, colorSpace,
+    kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+  );
+  CGContextDrawImage(contextA, CGRectMake(0, 0, cropWidth, cropHeight), cropA);
+  CGContextRelease(contextA);
+  CGContextRef contextB = CGBitmapContextCreate(
+    bufferB.mutableBytes, cropWidth, cropHeight, 8, bytesPerRow, colorSpace,
+    kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+  );
+  CGContextDrawImage(contextB, CGRectMake(0, 0, cropWidth, cropHeight), cropB);
+  CGContextRelease(contextB);
+  CGColorSpaceRelease(colorSpace);
+  CGImageRelease(cropA);
+  CGImageRelease(cropB);
+
+  const unsigned char *bytesA = bufferA.bytes;
+  const unsigned char *bytesB = bufferB.bytes;
+  size_t total = cropWidth * cropHeight;
+  size_t changed = 0;
+  for (size_t index = 0; index < total; index++) {
+    double lumaA = 0.299 * bytesA[index * 4] + 0.587 * bytesA[index * 4 + 1] + 0.114 * bytesA[index * 4 + 2];
+    double lumaB = 0.299 * bytesB[index * 4] + 0.587 * bytesB[index * 4 + 1] + 0.114 * bytesB[index * 4 + 2];
+    if (fabs(lumaA - lumaB) > 30.0) changed++;
+  }
+  return total > 0 ? (double)changed / (double)total : 0.0;
+}
 @end

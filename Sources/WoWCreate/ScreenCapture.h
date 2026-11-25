@@ -21,6 +21,8 @@ NS_ASSUME_NONNULL_BEGIN
                                minWidth:(double)minWidth
                                maxWidth:(double)maxWidth
                                   image:(CGImageRef)image;
+// 两张图在给定区域内的差异比例（亮度差 > 30 记为变化），用于判断“输入是否真的进去了”。
+- (double)changeRatioInRect:(CGRect)rect from:(CGImageRef)before to:(CGImageRef)after;
 @end
 
 NS_ASSUME_NONNULL_END
