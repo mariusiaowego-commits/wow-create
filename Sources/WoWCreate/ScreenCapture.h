@@ -16,6 +16,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)isRect:(CGRect)rect grayDominantInImage:(CGImageRef)image;
 - (double)redRatioInRect:(CGRect)rect image:(CGImageRef)image;
 - (double)brightnessInRect:(CGRect)rect image:(CGImageRef)image;
+// 在给定区域内找出暗色矩形块（输入框），返回窗口归一化坐标下的 CGRect 列表，按宽度降序。
+- (NSArray<NSValue *> *)darkBoxesInRect:(CGRect)rect
+                               minWidth:(double)minWidth
+                               maxWidth:(double)maxWidth
+                                  image:(CGImageRef)image;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -167,4 +167,88 @@ static BOOL StringMatchesTarget(NSString *value, NSString *targetAlias, BOOL all
   PixelCounts counts = [self countsInRect:rect image:image];
   return counts.luminance;
 }
+
+- (NSArray<NSValue *> *)darkBoxesInRect:(CGRect)rect
+                               minWidth:(double)minWidth
+                               maxWidth:(double)maxWidth
+                                  image:(CGImageRef)image {
+  CGRect pixelRect = CGRectMake(
+    rect.origin.x * CGImageGetWidth(image),
+    rect.origin.y * CGImageGetHeight(image),
+    rect.size.width * CGImageGetWidth(image),
+    rect.size.height * CGImageGetHeight(image)
+  );
+  CGImageRef cropped = CGImageCreateWithImageInRect(image, pixelRect);
+  if (!cropped) return @[];
+
+  size_t width = CGImageGetWidth(cropped);
+  size_t height = CGImageGetHeight(cropped);
+  size_t bytesPerRow = width * 4;
+  NSMutableData *data = [NSMutableData dataWithLength:bytesPerRow * height];
+  CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+  CGContextRef context = CGBitmapContextCreate(
+    data.mutableBytes, width, height, 8, bytesPerRow, colorSpace,
+    kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+  );
+  CGContextDrawImage(context, CGRectMake(0, 0, width, height), cropped);
+  CGContextRelease(context);
+  CGColorSpaceRelease(colorSpace);
+  CGImageRelease(cropped);
+
+  const unsigned char *bytes = data.bytes;
+  BOOL *columnIsDark = calloc(width, sizeof(BOOL));
+  for (size_t x = 0; x < width; x++) {
+    size_t dark = 0;
+    for (size_t y = 0; y < height; y++) {
+      const unsigned char *pixel = bytes + (y * bytesPerRow + x * 4);
+      double luminance = 0.299 * pixel[0] + 0.587 * pixel[1] + 0.114 * pixel[2];
+      if (luminance < 45.0) dark++;
+    }
+    columnIsDark[x] = dark * 100 > height * 45;
+  }
+
+  NSMutableArray<NSValue *> *boxes = [NSMutableArray array];
+  size_t x = 0;
+  while (x < width) {
+    if (!columnIsDark[x]) { x++; continue; }
+    size_t start = x;
+    while (x < width && columnIsDark[x]) x++;
+    size_t end = x - 1;
+    double runWidth = (double)(end - start + 1) / (double)width;
+    if (runWidth < minWidth || runWidth > maxWidth) continue;
+
+    size_t firstRow = height;
+    size_t lastRow = 0;
+    for (size_t y = 0; y < height; y++) {
+      size_t dark = 0;
+      for (size_t column = start; column <= end; column++) {
+        const unsigned char *pixel = bytes + (y * bytesPerRow + column * 4);
+        double luminance = 0.299 * pixel[0] + 0.587 * pixel[1] + 0.114 * pixel[2];
+        if (luminance < 45.0) dark++;
+      }
+      if (dark * 100 > (end - start + 1) * 50) {
+        if (y < firstRow) firstRow = y;
+        lastRow = y;
+      }
+    }
+    if (firstRow > lastRow) continue;
+    CGRect box = CGRectMake(
+      rect.origin.x + (double)start / (double)width * rect.size.width,
+      rect.origin.y + (double)firstRow / (double)height * rect.size.height,
+      runWidth * rect.size.width,
+      (double)(lastRow - firstRow + 1) / (double)height * rect.size.height
+    );
+    [boxes addObject:[NSValue valueWithRect:box]];
+  }
+  free(columnIsDark);
+
+  [boxes sortUsingComparator:^NSComparisonResult(NSValue *a, NSValue *b) {
+    CGRect rectA = a.rectValue;
+    CGRect rectB = b.rectValue;
+    if (rectA.size.width > rectB.size.width) return NSOrderedAscending;
+    if (rectA.size.width < rectB.size.width) return NSOrderedDescending;
+    return NSOrderedSame;
+  }];
+  return boxes;
+}
 @end

@@ -26,6 +26,7 @@
 @property (nonatomic, strong, nullable) NSDate *creationStepAt;
 @property (nonatomic, assign) NSInteger creationRetries;
 @property (nonatomic, assign) NSInteger namingStep;
+@property (nonatomic, assign) NSInteger namingFillRetries;
 @property (nonatomic, assign) BOOL rulePvPClicked;
 @property (nonatomic, assign) BOOL dialogHandled;
 @property (nonatomic, assign) BOOL singleStepPaused;
@@ -34,6 +35,7 @@
 @property (nonatomic, assign, readwrite) NSInteger actionCount;
 @property (nonatomic, strong, nullable) NSDate *submittedAt;
 @property (nonatomic, assign) NSInteger submitCount;
+@property (nonatomic, assign) BOOL submitButtonReady;
 
 @property (nonatomic, assign) NSInteger backoutRemaining;
 @property (nonatomic, assign) BOOL backoutActive;
@@ -148,6 +150,7 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   self.creationStepAt = nil;
   self.creationRetries = 0;
   self.namingStep = 0;
+  self.namingFillRetries = 0;
   self.rulePvPClicked = NO;
   self.dialogHandled = NO;
   self.singleStepPaused = NO;
@@ -279,6 +282,7 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   FlowRatioBlock bright = ^double(CGRect rect) {
     return [capture brightnessInRect:rect image:image];
   };
+  self.submitButtonReady = [capture redRatioInRect:FlowRegionRect(FlowRegionBottomRight) image:image] > 0.25;
   return FlowClassifyScreen(red, bright);
 }
 
@@ -306,6 +310,7 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     case FlowScreenNaming:
       if (previous != FlowScreenNaming && !self.submittedAt) {
         self.namingStep = 0;
+        self.namingFillRetries = 0;
         self.submitCount = 0;
         self.submittedAt = nil;
       }
@@ -385,13 +390,20 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
 }
 
 - (void)handleNaming {
+  // 输入框在窗口顶部，随窗口尺寸/比例有 ±0.01 的偏移；填不进去时换一行 y 重试。
+  static const double kNameFieldY[] = {0.1060, 0.0960, 0.1160, 0.0860};
+  NSInteger attempt = MIN(self.namingFillRetries, 3);
+  CGPoint mainPoint = FlowPointValue(FlowPointNameMain);
+  CGPoint secondaryPoint = FlowPointValue(FlowPointNameSecondary);
+  mainPoint.y = kNameFieldY[attempt];
+  secondaryPoint.y = kNameFieldY[attempt];
   switch (self.namingStep) {
     case 0:
       self.namingStep = 1;
-      [self clickPoint:FlowPointNameMain
-             precision:YES
-                 label:@"识别：命名界面 → 点击主名输入框"
-              cooldown:RandomBetween(0.5, 0.8)];
+      [self clickPointValue:mainPoint
+                  precision:YES
+                      label:@"识别：命名界面 → 点击主名输入框"
+                   cooldown:RandomBetween(0.5, 0.8)];
       break;
     case 1: {
       self.namingStep = 2;
@@ -403,10 +415,10 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     }
     case 2:
       self.namingStep = 3;
-      [self clickPoint:FlowPointNameSecondary
-             precision:YES
-                 label:@"识别：命名界面 → 点击副名输入框"
-              cooldown:RandomBetween(0.5, 0.8)];
+      [self clickPointValue:secondaryPoint
+                  precision:YES
+                      label:@"识别：命名界面 → 点击副名输入框"
+                   cooldown:RandomBetween(0.5, 0.8)];
       break;
     case 3: {
       self.namingStep = 4;
@@ -416,12 +428,26 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
       [self pauseIfSingleStep];
       break;
     }
-    case 4:
+    case 4: {
+      // “完成”在名字合法前是灰色禁用态，只有变红才说明两个名字真的填进去了。
+      if (!self.submitButtonReady) {
+        self.namingFillRetries++;
+        if (self.namingFillRetries <= 3) {
+          self.namingStep = 0;
+          [self emitStatus:[NSString stringWithFormat:@"姓名未生效（“完成”未激活）→ 重新填写（第 %ld 次）",
+                                                      (long)self.namingFillRetries]];
+          break;
+        }
+        [self stopWithStatus:@"连续 3 次填写姓名后“完成”仍未激活，已停止"];
+        break;
+      }
       self.namingStep = 5;
+      self.namingFillRetries = 0;
       self.submitCount = 1;
       self.submittedAt = [NSDate date];
       [self clickPoint:FlowPointSubmit label:@"识别：命名界面 → 点击“完成”" cooldown:RandomBetween(2.4, 3.4)];
       break;
+    }
     default: {
       if (!self.submittedAt) {
         self.submittedAt = [NSDate date];
