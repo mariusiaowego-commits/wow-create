@@ -15,6 +15,8 @@ int main(int argc, const char *argv[]) {
     ClassifyCase cases[] = {
       {"login.png", FlowScreenLogin},
       {"character-list.png", FlowScreenCharacterList},
+      // 角色列表页被误判成创建界面后，点“男性”会落到顶部“选项菜单”标签上。
+      {"character-list-menu.png", FlowScreenUnknown},
       {"rule-set.png", FlowScreenRuleSet},
       {"rule-set-unselected.png", FlowScreenRuleSet},
       {"creation.png", FlowScreenCreation},

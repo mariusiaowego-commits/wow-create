@@ -20,11 +20,11 @@ static const CGRect kRegions[FlowRegionCount] = {
 
 static const CGPoint kPoints[FlowPointCount] = {
   [FlowPointReconnect] = {0.4988, 0.5229},
-  [FlowPointRuleSetTab] = {0.6157, 0.0841},
+  [FlowPointRuleSetTab] = {0.5940, 0.0841},
   [FlowPointPvPCard] = {0.4060, 0.5484},
   [FlowPointRuleSelect] = {0.9072, 0.9543},
   [FlowPointRuleCancel] = {0.0904, 0.9543},
-  [FlowPointMale] = {0.5220, 0.0900},
+  [FlowPointMale] = {0.4740, 0.0950},
   [FlowPointUndead] = {0.1867, 0.3108},
   [FlowPointPriest] = {0.6180, 0.7850},
   [FlowPointCustomAppearance] = {0.8807, 0.9324},
@@ -67,7 +67,13 @@ FlowScreen FlowClassifyScreen(FlowRatioBlock redRatio, FlowRatioBlock brightness
       redRatio(FlowRegionRect(FlowRegionHordeBanner)) < 0.20) {
     return FlowScreenRuleSet;
   }
-  if (redRatio(FlowRegionRect(FlowRegionHordeBanner)) > 0.20) return FlowScreenCreation;
+  // 创建界面右下角有红色“自定义外观”按钮，普通服务器角色列表页没有（底部只有深色面板）。
+  // 只看左侧深红区域会误判：角色列表页的“系统公告”面板同样是深红（实测红占比 0.26），
+  // 误判成创建界面后去点“男性”，落点会打到顶部的“选项菜单”标签上。
+  if (redRatio(FlowRegionRect(FlowRegionHordeBanner)) > 0.20 &&
+      redRatio(FlowRegionRect(FlowRegionBottomRight)) > 0.40) {
+    return FlowScreenCreation;
+  }
   if (redRatio(FlowRegionRect(FlowRegionListEnter)) > 0.45) return FlowScreenCharacterList;
   if (redRatio(FlowRegionRect(FlowRegionListBack)) > 0.50 &&
       redRatio(FlowRegionRect(FlowRegionListCreate)) > 0.50) {

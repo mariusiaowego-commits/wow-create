@@ -401,3 +401,76 @@ EditBox 没拿到焦点，随后按键全部落空。x 也没问题（框中心 
 ### failed / skipped
 
 - `skipped`：真实建号端到端需用户执行；Enter 是否被 EditBox 消费需实机确认（若 Enter 打开聊天框，鼠标点击会在下一步把聊天框关掉，属自愈）。
+
+## v0.2.14 — 弹窗改 Enter + 修“乱点选项菜单”误判（2026-11-25 23:54）
+
+### 用户反馈
+
+1. “点阵营不平衡关闭弹窗也是一直失败，也改成 enter 吧。”
+2. “从进入 pvp 规则集开始到这里就乱点当中的‘选项菜单’导致出现了菜单（状态里显示当时在点选择性别）。”
+
+### 根因（实测证据）
+
+**误判 → 点到“选项菜单”**
+
+- 用户 23:47:12 截图（`codex-clipboard-69bf147a`）：WoW 停在**普通服务器角色列表**页 + 弹出“游戏菜单”，状态栏显示当时在“选择男性”。
+- 从截图裁出 WoW 窗口（`sips -c 1334 2048 --cropOffset 318 136`，2048×1334）后实测各探针：
+  `HordeBanner=0.26/34`、`BottomRight=0.00/16`、`LoginBtn=0.42/44`。
+- 旧创建界面判据只有 `redRatio(HordeBanner) > 0.20` → 角色列表页的**深红“系统公告”面板**（0.26）被当成创建界面。
+- 随后 `FlowPointMale = (0.5220, 0.0900)`：在角色列表页该点正是顶部 **“选项菜单”** 标签（实测文字中心 `0.474–0.529`）→ 弹出游戏菜单。
+
+**男性图标坐标本身就是错的**
+
+- 创建界面顶部性别面板实测（`creation-red-robe.png` 2167×1409，左图标中心 `1028/2167 = 0.474`，右图标 `0.528`）：
+  旧值 `0.522` 落在**女性图标**上。
+- “规则集”文字实测跨 `0.576–0.612`，旧值 `0.6157` 压在右缘。
+
+**弹窗计数被重置**
+
+- `/tmp/wowcreate.log`：`23:45:43…23:45:50` 已点满 5/5，`23:46:34` 又从 `1/5` 重新开始 —— `didEnterScreen` 每次重新识别弹窗都归零计数，上限失效。
+
+### 改动
+
+- `FlowProfile.m`：`FlowPointMale → (0.4740, 0.0950)`；`FlowPointRuleSetTab → (0.5940, 0.0841)`。
+- `FlowProfile.m`：创建界面判据追加 `redRatio(BottomRight) > 0.40`（右下红色“自定义外观”按钮），角色列表页实测 0.00 → 不再误判。
+- `FlowEngine.m`：新增 `closeFailureDialogWithLabel:`，奇数次 **按 Enter**、偶数次点实测红块“确定”，间隔 1.5s，上限 `MaxDialogAttempts = 6`。
+- `FlowEngine.m`：弹窗计数改为按“同一段弹窗期”累计（弹窗消失 >3s 或新一轮提交才重置），不再随重新识别归零。
+- `FlowEngine.m`：红块点击加力（悬停 200–360ms、按住 160–260ms）；“规则集”标签页改精确点击。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+PASS  login.png          expected=登录界面     actual=登录界面
+PASS  character-list.png expected=普通服务器角色列表 actual=普通服务器角色列表
+PASS  character-list-menu.png expected=未识别界面  actual=未识别界面   ← 新夹具（角色列表+游戏菜单，旧判据会判成“角色创建”）
+PASS  rule-set.png       expected=规则集选择    actual=规则集选择
+PASS  rule-set-unselected.png expected=规则集选择 actual=规则集选择
+PASS  creation.png       expected=角色创建     actual=角色创建
+PASS  creation-red-robe.png expected=角色创建   actual=角色创建
+PASS  naming.png         expected=命名界面     actual=命名界面
+PASS  naming-empty.png   expected=命名界面     actual=命名界面
+PASS  failure-dialog.png expected=阵营不平衡弹窗 actual=阵营不平衡弹窗
+PASS  back-creation.png  expected=角色创建     actual=角色创建
+PASS  back-list.png      expected=PvP 角色列表 actual=PvP 角色列表
+PASS  back-login.png     expected=登录界面     actual=登录界面
+
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+$ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
+  "CFBundleShortVersionString" => "0.2.14"
+```
+
+新夹具 `/tmp/wow-fixtures/character-list-menu.png` = 用户 23:47:12 截图里裁出的 WoW 窗口（2048×1334）。
+
+### UI 实测
+
+- 本轮为纯代码/几何改动，无新增控件；面板版本行会显示 `v0.2.14`（重启后）。
+- 视口/像素级验收留待真实 WoW 跑一次（见下）。
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：真实建号端到端 —— 弹窗 Enter 是否被聊天框吃掉、Enter 与点击交替后能否在 6 次内关掉弹窗，需用户实机跑一次确认。
