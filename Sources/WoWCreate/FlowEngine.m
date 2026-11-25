@@ -22,6 +22,9 @@
 @property (nonatomic, assign) CGRect windowBounds;
 
 @property (nonatomic, assign) NSInteger creationStep;
+@property (nonatomic, assign) NSInteger creationClicks;
+@property (nonatomic, strong, nullable) NSDate *creationStepAt;
+@property (nonatomic, assign) NSInteger creationRetries;
 @property (nonatomic, assign) NSInteger namingStep;
 @property (nonatomic, assign) BOOL rulePvPClicked;
 @property (nonatomic, assign) BOOL dialogHandled;
@@ -141,6 +144,9 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   self.focusGraceUntil = [NSDate dateWithTimeIntervalSinceNow:3.0];
   self.focusAcquired = NO;
   self.creationStep = 0;
+  self.creationClicks = 0;
+  self.creationStepAt = nil;
+  self.creationRetries = 0;
   self.namingStep = 0;
   self.rulePvPClicked = NO;
   self.dialogHandled = NO;
@@ -293,9 +299,12 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
       break;
     case FlowScreenCreation:
       self.creationStep = 0;
+      self.creationClicks = 0;
+      self.creationStepAt = nil;
+      self.creationRetries = 0;
       break;
     case FlowScreenNaming:
-      if (previous == FlowScreenCreation) {
+      if (previous != FlowScreenNaming && !self.submittedAt) {
         self.namingStep = 0;
         self.submitCount = 0;
         self.submittedAt = nil;
@@ -327,6 +336,21 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
 }
 
 - (void)handleCreation {
+  if (self.creationStep >= 4) {
+    NSTimeInterval waited = self.creationStepAt ? -self.creationStepAt.timeIntervalSinceNow : 0;
+    if (waited > 5.0 && self.creationRetries < 2) {
+      self.creationRetries++;
+      self.creationStep = 2;
+      self.creationClicks = 0;
+      self.creationStepAt = nil;
+      [self emitStatus:[NSString stringWithFormat:@"“自定义外观”未进入命名界面 → 回退重选职业（第 %ld 次）",
+                                                  (long)self.creationRetries]];
+      return;
+    }
+    [self emitStatus:@"角色创建：等待界面切换…"];
+    return;
+  }
+
   FlowPoint points[] = {FlowPointMale, FlowPointUndead, FlowPointPriest, FlowPointCustomAppearance};
   NSString *labels[] = {
     @"识别：角色创建 → 选择男性",
@@ -334,20 +358,40 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     @"识别：角色创建 → 选择牧师",
     @"识别：角色创建 → 点击“自定义外观”",
   };
+  // 性别/种族/职业是图标块，落点误差会直接点空，用精确点击并复核再点一次。
+  BOOL precision[] = {YES, YES, YES, NO};
   NSInteger step = self.creationStep;
-  if (step >= 4) {
-    [self emitStatus:@"角色创建：等待界面切换…"];
+  if (precision[step] && self.creationStepAt &&
+      -self.creationStepAt.timeIntervalSinceNow < 1.1) {
+    return;
+  }
+
+  NSInteger targetClicks = precision[step] ? 2 : 1;
+  if (self.creationClicks < targetClicks) {
+    self.creationClicks++;
+    self.creationStepAt = [NSDate date];
+    NSString *label = labels[step];
+    if (self.creationClicks > 1) {
+      label = [label stringByAppendingString:@"（复核再点一次）"];
+    }
+    [self clickPoint:points[step]
+           precision:precision[step]
+               label:label
+            cooldown:RandomBetween(0.55, 0.85)];
     return;
   }
   self.creationStep = step + 1;
-  [self clickPoint:points[step] label:labels[step] cooldown:RandomBetween(0.9, 1.5)];
+  self.creationClicks = 0;
 }
 
 - (void)handleNaming {
   switch (self.namingStep) {
     case 0:
       self.namingStep = 1;
-      [self clickPoint:FlowPointNameMain label:@"识别：命名界面 → 点击主名输入框" cooldown:RandomBetween(0.5, 0.8)];
+      [self clickPoint:FlowPointNameMain
+             precision:YES
+                 label:@"识别：命名界面 → 点击主名输入框"
+              cooldown:RandomBetween(0.5, 0.8)];
       break;
     case 1: {
       self.namingStep = 2;
@@ -359,7 +403,10 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     }
     case 2:
       self.namingStep = 3;
-      [self clickPoint:FlowPointNameSecondary label:@"识别：命名界面 → 点击副名输入框" cooldown:RandomBetween(0.5, 0.8)];
+      [self clickPoint:FlowPointNameSecondary
+             precision:YES
+                 label:@"识别：命名界面 → 点击副名输入框"
+              cooldown:RandomBetween(0.5, 0.8)];
       break;
     case 3: {
       self.namingStep = 4;
@@ -482,10 +529,24 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
 }
 
 - (void)clickPoint:(FlowPoint)point label:(NSString *)label cooldown:(NSTimeInterval)cooldown {
-  [self clickPointValue:FlowPointValue(point) label:label cooldown:cooldown];
+  [self clickPoint:point precision:NO label:label cooldown:cooldown];
+}
+
+- (void)clickPoint:(FlowPoint)point
+         precision:(BOOL)precision
+             label:(NSString *)label
+          cooldown:(NSTimeInterval)cooldown {
+  [self clickPointValue:FlowPointValue(point) precision:precision label:label cooldown:cooldown];
 }
 
 - (void)clickPointValue:(CGPoint)normalized label:(NSString *)label cooldown:(NSTimeInterval)cooldown {
+  [self clickPointValue:normalized precision:NO label:label cooldown:cooldown];
+}
+
+- (void)clickPointValue:(CGPoint)normalized
+              precision:(BOOL)precision
+                  label:(NSString *)label
+               cooldown:(NSTimeInterval)cooldown {
   if (self.dryRun) {
     [self emitStatus:[NSString stringWithFormat:@"%@｜演练，不点击", label]];
     self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:1.6];
@@ -501,7 +562,7 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     self.windowBounds.origin.x + self.windowBounds.size.width * normalized.x,
     self.windowBounds.origin.y + self.windowBounds.size.height * normalized.y
   );
-  [self postMouseAtPoint:global];
+  [self postMouseAtPoint:global jitter:(precision ? 2.0 : 5.0)];
   self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:cooldown];
   [self pauseIfSingleStep];
 }
@@ -690,15 +751,16 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   }
 }
 
-- (void)postMouseAtPoint:(CGPoint)point {
+- (void)postMouseAtPoint:(CGPoint)point jitter:(double)jitter {
   usleep((useconds_t)(RandomBetween(120, 380) * 1000));
-  if (arc4random_uniform(100) < 20) {
+  BOOL humanize = jitter > 3.0;
+  if (humanize && arc4random_uniform(100) < 20) {
     CGPoint glance = RandomPointNear([self mouseLocation], RandomBetween(40, 90));
     [self moveMouseTo:glance delayLow:12 delayHigh:26];
     usleep((useconds_t)(RandomBetween(90, 240) * 1000));
   }
-  CGPoint target = RandomPointNear(point, 5.0);
-  if (arc4random_uniform(100) < 25) {
+  CGPoint target = RandomPointNear(point, jitter);
+  if (humanize && arc4random_uniform(100) < 25) {
     CGPoint overshoot = RandomPointNear(target, 16.0);
     [self moveMouseTo:overshoot delayLow:9 delayHigh:20];
     usleep((useconds_t)(RandomBetween(50, 140) * 1000));
@@ -712,7 +774,7 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);
-  if (arc4random_uniform(100) < 30) {
+  if (humanize && arc4random_uniform(100) < 30) {
     [self moveMouseTo:RandomPointNear(target, 3.0) delayLow:14 delayHigh:30];
   }
 }

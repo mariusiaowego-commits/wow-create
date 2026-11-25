@@ -21,12 +21,12 @@ static const CGPoint kPoints[FlowPointCount] = {
   [FlowPointPvPCard] = {0.4060, 0.5484},
   [FlowPointRuleSelect] = {0.9072, 0.9543},
   [FlowPointRuleCancel] = {0.0904, 0.9543},
-  [FlowPointMale] = {0.4807, 0.1024},
+  [FlowPointMale] = {0.5140, 0.0880},
   [FlowPointUndead] = {0.1867, 0.3108},
-  [FlowPointPriest] = {0.5964, 0.7898},
+  [FlowPointPriest] = {0.6180, 0.7850},
   [FlowPointCustomAppearance] = {0.8807, 0.9324},
-  [FlowPointNameMain] = {0.3675, 0.1060},
-  [FlowPointNameSecondary] = {0.6325, 0.1060},
+  [FlowPointNameMain] = {0.3600, 0.0900},
+  [FlowPointNameSecondary] = {0.5800, 0.0900},
   [FlowPointSubmit] = {0.8807, 0.9324},
   [FlowPointBackBottom] = {0.1169, 0.9324},
   [FlowPointBackList] = {0.0735, 0.9653},
@@ -50,8 +50,9 @@ FlowScreen FlowClassifyScreen(FlowRatioBlock redRatio, FlowRatioBlock brightness
     return FlowScreenFailureDialog;
   }
   if (redRatio(FlowRegionRect(FlowRegionLoginButton)) > 0.40) return FlowScreenLogin;
-  if (redRatio(FlowRegionRect(FlowRegionRuleCancel)) > 0.50 &&
-      redRatio(FlowRegionRect(FlowRegionRuleSelect)) > 0.50) {
+  // 未选中 PvP 时“选择”按钮是灰色禁用态，只能靠“取消”红 + 顶部没有姓名条来判定。
+  if (redRatio(FlowRegionRect(FlowRegionRuleCancel)) > 0.35 &&
+      brightness(FlowRegionRect(FlowRegionNameField)) < 10.0) {
     return FlowScreenRuleSet;
   }
   if (redRatio(FlowRegionRect(FlowRegionHordeBanner)) > 0.20) return FlowScreenCreation;
@@ -60,9 +61,11 @@ FlowScreen FlowClassifyScreen(FlowRatioBlock redRatio, FlowRatioBlock brightness
       redRatio(FlowRegionRect(FlowRegionListCreate)) > 0.50) {
     return FlowScreenPvPList;
   }
-  if (redRatio(FlowRegionRect(FlowRegionBottomRight)) > 0.50 &&
-      redRatio(FlowRegionRect(FlowRegionBottomLeft)) > 0.50 &&
-      brightness(FlowRegionRect(FlowRegionNameField)) < 45.0) {
+  // 名字未输入时“完成”按钮是灰色禁用态，靠底部“后退”红 + 顶部姓名条深色来判定。
+  if (redRatio(FlowRegionRect(FlowRegionBottomLeft)) > 0.40 &&
+      brightness(FlowRegionRect(FlowRegionNameField)) > 10.0 &&
+      brightness(FlowRegionRect(FlowRegionNameField)) < 60.0 &&
+      redRatio(FlowRegionRect(FlowRegionDialogOk)) < 0.30) {
     return FlowScreenNaming;
   }
   return FlowScreenUnknown;
