@@ -474,3 +474,51 @@ $ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
 
 - `failed`：无。
 - `skipped`：真实建号端到端 —— 弹窗 Enter 是否被聊天框吃掉、Enter 与点击交替后能否在 6 次内关掉弹窗，需用户实机跑一次确认。
+
+## v0.2.15 — 回退点击逐级加码（2026-11-26 00:20）
+
+### 用户反馈
+
+“回退的时候也出现了点击按钮没反应哦 最终超时退出点情况”（附 00:11:05 截图：停在命名/外观界面，状态“失败回退超时（45 秒未回到登录界面），已停止”）。
+
+### 实测数据（`/tmp/wowcreate.log`）
+
+```
+00:10:09 命名界面 → 按 Enter 提交（第 1/6 次尝试）        ← Enter 提交生效
+00:10:13 阵营不平衡弹窗 → 关闭（第 1/6 次尝试）→ 按 Enter   ← Enter 关弹窗生效（v0.2.14 改动见效）
+00:10:18 失败回退 → 点击"后退"（剩余 2 步） normalized=0.1182,0.9350 global=189.0,782.6
+00:10:21 / 00:10:25 / 00:10:28 / 00:10:31 / 00:10:34 / 00:10:37 / 00:10:40
+00:10:44 / 00:10:47 / 00:10:50 / 00:10:53 / 00:10:56 / 00:11:00   ← 同一个点，同一个手势，13 次无效
+00:11:02 失败回退超时（45 秒未回到登录界面），已停止
+```
+
+- 落点核对：用户截图裁出 WoW 窗口（2048×1334）实测 `BotLeft=0.97`（红色“后退”按钮）、`BotRight=0.92`（“完成”）、
+  `NameField` 亮度 24（命名界面判据成立）、`DialogOk=0.00`（弹窗确实已关）。红块中心 0.1182 与按钮像素位置一致 → **坐标没问题，是手势没被游戏认**。
+- 同一份日志的 00:08 轮：连点 7 次（00:08:42–00:09:04）之后界面才跳到规则集页（红块位置从 0.1182 变成 0.0723）→
+  说明客户端在服务器繁忙时会滞后 20–30s 才消化积压的点击事件，不是坐标问题。
+
+### 改动
+
+- `postFirmClickAtPoint:attempt:`：按尝试次数逐级加码，**每级仍只发一次点击**（回退“一次点击退一步”的计数不能错乱）：
+  0 标准（悬停 200–360ms / 按住 160–260ms）→ 1 加长（悬停 500–800ms / 按住 300–450ms）→
+  2 先移开再移回（逼出新的 mouse-enter）→ 3 换点位（中心 ±6px）→ 4 双击（两次独立点击）。
+- 各调用点传入本按钮的尝试次数：`backoutClickAttempts`（换界面即归零）、`dialogAttempts/2`、`submitAttempts/2`、`creationClicks`。
+- 失败回退超时 45s → 75s。
+- 诊断日志每条点击补记当时的界面判定名（`redbutton … screen=…`）。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+$ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
+  "CFBundleShortVersionString" => "0.2.15"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：加码手势是否真能命中游戏，需用户实机再跑一次回退确认（本轮只能证明坐标与判定没问题）。

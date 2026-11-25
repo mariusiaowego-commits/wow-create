@@ -52,6 +52,7 @@
 
 @property (nonatomic, assign) NSInteger backoutRemaining;
 @property (nonatomic, assign) BOOL backoutActive;
+@property (nonatomic, assign) NSInteger backoutClickAttempts;
 @property (nonatomic, strong, nullable) NSDate *backoutStartedAt;
 @property (nonatomic, assign) FlowScreen backoutLastScreen;
 @property (nonatomic, strong, nullable) NSDate *backoutLastClickAt;
@@ -368,8 +369,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
 
   if (self.backoutActive) {
-    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 45.0) {
-      [self stopWithStatus:@"失败回退超时（45 秒未回到登录界面），已停止"];
+    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 75.0) {
+      [self stopWithStatus:@"失败回退超时（75 秒未回到登录界面），已停止"];
       return;
     }
     [self handleBackoutForScreen:screen];
@@ -407,6 +408,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     self.pendingBackout = NO;
     self.backoutActive = YES;
     self.backoutRemaining = 3;
+    self.backoutClickAttempts = 0;
     self.backoutStartedAt = [NSDate date];
     self.backoutLastScreen = screen;
     self.backoutLastClickAt = [NSDate date];
@@ -511,7 +513,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     if (step == 3) {
       [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
                               label:label
-                           cooldown:RandomBetween(0.55, 0.85)];
+                           cooldown:RandomBetween(0.55, 0.85)
+                            attempt:self.creationClicks];
       return;
     }
     [self clickPoint:points[step]
@@ -666,7 +669,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
                           label:[NSString stringWithFormat:@"命名界面 → 点击“完成”（第 %ld/%ld 次尝试）",
                                                       (long)attempt, (long)MaxSubmitAttempts]
-                       cooldown:RandomBetween(2.2, 2.8)];
+                       cooldown:RandomBetween(2.2, 2.8)
+                        attempt:attempt / 2];
 }
 
 - (void)retryNamingFillWithDetail:(NSString *)detail {
@@ -903,7 +907,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
   [self clickRedButtonInRegion:FlowRegionRect(FlowRegionDialogOkSearch)
                           label:[NSString stringWithFormat:@"%@ → 点击“确定”", text]
-                       cooldown:RandomBetween(1.6, 2.2)];
+                       cooldown:RandomBetween(1.6, 2.2)
+                        attempt:self.dialogAttempts / 2];
 }
 
 - (void)handlePvPList {
@@ -953,15 +958,21 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     return;
   }
 
+  if (screen != self.backoutLastScreen) {
+    // 换了一个界面就重新开始加码计数。
+    self.backoutClickAttempts = 0;
+  }
   self.backoutLastScreen = screen;
   self.backoutLastClickAt = [NSDate date];
+  self.backoutClickAttempts++;
   // 关弹窗不消耗回退步数，否则弹窗要重试几次就没路可退了。
   if (screen != FlowScreenFailureDialog) {
     self.backoutRemaining = MAX(0, self.backoutRemaining - 1);
   }
   [self clickRedButtonInRegion:rect
                           label:[NSString stringWithFormat:@"%@（剩余 %ld 步）", label, (long)self.backoutRemaining]
-                       cooldown:RandomBetween(1.3, 1.9)];
+                       cooldown:RandomBetween(1.3, 1.9)
+                        attempt:self.backoutClickAttempts];
 }
 
 - (void)clickRegion:(FlowRegion)region label:(NSString *)label cooldown:(NSTimeInterval)cooldown {
@@ -1019,7 +1030,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 // 直接在截图里找红色按钮本体再点它的中心，避免硬编码坐标随窗口尺寸/阴影漂移。
 - (void)clickRedButtonInRegion:(CGRect)region
                           label:(NSString *)label
-                       cooldown:(NSTimeInterval)cooldown {
+                       cooldown:(NSTimeInterval)cooldown
+                        attempt:(NSInteger)attempt {
   if (self.dryRun) {
     [self emitStatus:[NSString stringWithFormat:@"%@｜演练，不点击", label]];
     self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:1.6];
@@ -1037,29 +1049,72 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     normalized = CGPointMake(CGRectGetMidX(region), CGRectGetMidY(region));
     WriteDiag(@"redbutton fallback label=%@", label);
   } else {
-    WriteDiag(@"redbutton label=%@ normalized=%.4f,%.4f", label, normalized.x, normalized.y);
+    WriteDiag(@"redbutton label=%@ screen=%@ normalized=%.4f,%.4f",
+              label, FlowScreenName(self.lastScreen), normalized.x, normalized.y);
   }
   CGPoint global = [self globalPointForNormalized:normalized];
   WriteDiag(@"redbutton global=%.1f,%.1f content=%.0f,%.0f %.0fx%.0f",
             global.x, global.y,
             self.contentRect.origin.x, self.contentRect.origin.y,
             self.contentRect.size.width, self.contentRect.size.height);
-  [self postFirmClickAtPoint:global];
+  [self postFirmClickAtPoint:global attempt:attempt];
   self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:cooldown];
   [self pauseIfSingleStep];
 }
 
-// 先把鼠标停在按钮上让游戏收到 hover，再按得久一点，避免“点了没反应”。
-- (void)postFirmClickAtPoint:(CGPoint)point {
-  [self moveMouseTo:point delayLow:10 delayHigh:22];
-  usleep((useconds_t)(RandomBetween(200, 360) * 1000));
-  CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
+// 同一个按钮连点没反应时逐级加码，每级仍然只发一次点击（回退流程“一次点击退一步”不能错乱）：
+// 0 标准 → 1 加长悬停+加长按住 → 2 先移开再移回（逼出新的 mouse-enter）→ 3 换点位 → 4 双击。
+- (void)postFirmClickAtPoint:(CGPoint)point attempt:(NSInteger)attempt {
+  NSInteger level = attempt > 0 ? (attempt - 1) % 5 : 0;
+  CGPoint target = point;
+  double hold = RandomBetween(160, 260);
+  switch (level) {
+    case 0:
+      [self moveMouseTo:point delayLow:10 delayHigh:22];
+      usleep((useconds_t)(RandomBetween(200, 360) * 1000));
+      break;
+    case 1:
+      [self moveMouseTo:point delayLow:8 delayHigh:18];
+      usleep((useconds_t)(RandomBetween(500, 800) * 1000));
+      hold = RandomBetween(300, 450);
+      break;
+    case 2: {
+      CGPoint away = RandomPointNear(point, RandomBetween(30, 55));
+      [self moveMouseTo:away delayLow:8 delayHigh:18];
+      usleep((useconds_t)(RandomBetween(140, 260) * 1000));
+      [self moveMouseTo:point delayLow:6 delayHigh:14];
+      usleep((useconds_t)(RandomBetween(250, 420) * 1000));
+      break;
+    }
+    case 3:
+      target = RandomPointNear(point, 6.0);
+      [self moveMouseTo:target delayLow:8 delayHigh:18];
+      usleep((useconds_t)(RandomBetween(220, 360) * 1000));
+      break;
+    default:
+      [self moveMouseTo:point delayLow:8 delayHigh:18];
+      usleep((useconds_t)(RandomBetween(220, 360) * 1000));
+      break;
+  }
+  WriteDiag(@"click level=%ld point=%.1f,%.1f", (long)level, target.x, target.y);
+  CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, target, kCGMouseButtonLeft);
   CGEventPost(kCGHIDEventTap, down);
-  usleep((useconds_t)(RandomBetween(160, 260) * 1000));
-  CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, point, kCGMouseButtonLeft);
+  usleep((useconds_t)(hold * 1000));
+  CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, target, kCGMouseButtonLeft);
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);
+  if (level == 4) {
+    // 双击：两次独立点击，让游戏把第二次也认成按钮按下。
+    usleep((useconds_t)(RandomBetween(90, 150) * 1000));
+    CGEventRef down2 = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, target, kCGMouseButtonLeft);
+    CGEventPost(kCGHIDEventTap, down2);
+    usleep((useconds_t)(hold * 1000));
+    CGEventRef up2 = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, target, kCGMouseButtonLeft);
+    CGEventPost(kCGHIDEventTap, up2);
+    CFRelease(down2);
+    CFRelease(up2);
+  }
   usleep((useconds_t)(RandomBetween(60, 130) * 1000));
 }
 
