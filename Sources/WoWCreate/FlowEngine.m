@@ -21,6 +21,8 @@
 @property (nonatomic, assign) BOOL focusAcquired;
 @property (nonatomic, strong, nullable) id focusObserver;
 @property (nonatomic, assign) CGRect windowBounds;
+@property (nonatomic, assign) CGRect contentRect;
+@property (nonatomic, assign) NSInteger geometryTicks;
 
 @property (nonatomic, assign) NSInteger creationStep;
 @property (nonatomic, assign) NSInteger creationClicks;
@@ -56,6 +58,31 @@ static const CGKeyCode KeyCodeReturn = 36;
 
 static double RandomBetween(double low, double high) {
   return low + (high - low) * (double)arc4random_uniform(10001) / 10000.0;
+}
+
+// 诊断日志：写入 /tmp/wowcreate.log，便于事后核对坐标与几何换算。
+static void WriteDiag(NSString *format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  NSString *message = [[NSString alloc] initWithFormat:format arguments:arguments];
+  va_end(arguments);
+  static NSDateFormatter *formatter = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"HH:mm:ss";
+  });
+  NSString *path = @"/tmp/wowcreate.log";
+  NSFileManager *manager = NSFileManager.defaultManager;
+  if (![manager fileExistsAtPath:path]) {
+    [manager createFileAtPath:path contents:nil attributes:nil];
+  }
+  NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+  if (!handle) return;
+  NSString *line = [NSString stringWithFormat:@"%@ %@\n", [formatter stringFromDate:NSDate.date], message];
+  [handle seekToEndOfFile];
+  [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+  [handle closeFile];
 }
 
 static CGPoint RandomPointNear(CGPoint point, double radius) {
@@ -269,7 +296,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     return;
   }
   self.windowBounds = snapshot.bounds;
+  self.contentRect = [self.capture contentRectForSnapshot:snapshot];
   self.windowPid = snapshot.pid;
+  self.geometryTicks++;
+  if (self.geometryTicks % 15 == 1) {
+    [self logGeometry:snapshot];
+  }
 
   if (![self isTargetFrontmost]) {
     if (self.panelOpen && [self isOwnAppFrontmost]) {
@@ -442,6 +474,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     if (self.creationClicks > 1) {
       label = [label stringByAppendingString:@"（复核再点一次）"];
     }
+    if (step == 3) {
+      [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
+                              label:label
+                           cooldown:RandomBetween(0.55, 0.85)];
+      return;
+    }
     [self clickPoint:points[step]
            precision:precision[step]
                label:label
@@ -537,7 +575,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.namingFillRetries = 0;
       self.submitCount = 1;
       self.submittedAt = [NSDate date];
-      [self clickPoint:FlowPointSubmit label:@"识别：命名界面 → 点击“完成”" cooldown:RandomBetween(2.4, 3.4)];
+      [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
+                              label:@"识别：命名界面 → 点击“完成”"
+                           cooldown:RandomBetween(2.4, 3.4)];
       break;
     }
     default: {
@@ -551,9 +591,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         if (sinceSubmit <= 12) return;
         self.submitCount++;
         self.submittedAt = [NSDate date];
-        [self clickPoint:FlowPointSubmit
-                   label:[NSString stringWithFormat:@"命名界面未变化 → 重试“完成” (%ld/4)", (long)self.submitCount]
-                 cooldown:RandomBetween(3.0, 4.2)];
+        [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
+                                label:[NSString stringWithFormat:@"命名界面未变化 → 重试“完成” (%ld/4)", (long)self.submitCount]
+                             cooldown:RandomBetween(3.0, 4.2)];
       } else if (sinceSubmit > 20) {
         [self stopWithStatus:@"提交后界面未变化，已停止（请检查是否被其他弹窗拦截）"];
       }
@@ -651,10 +691,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 }
 
 - (void)clickNormalizedPoint:(CGPoint)normalized {
-  CGPoint global = CGPointMake(
-    self.windowBounds.origin.x + self.windowBounds.size.width * normalized.x,
-    self.windowBounds.origin.y + self.windowBounds.size.height * normalized.y
-  );
+  CGPoint global = [self globalPointForNormalized:normalized];
   [self postMouseAtPoint:global jitter:2.0];
 }
 
@@ -794,7 +831,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   switch (screen) {
     case FlowScreenNaming:
     case FlowScreenCreation:
-      rect = FlowRegionRect(FlowRegionBottomLeft);
+      rect = FlowRegionRect(FlowRegionBottomLeftSearch);
       label = @"失败回退 → 点击“后退”";
       break;
     case FlowScreenPvPList:
@@ -819,9 +856,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.backoutLastScreen = screen;
   self.backoutLastClickAt = [NSDate date];
   self.backoutRemaining = MAX(0, self.backoutRemaining - 1);
-  [self clickRect:rect
-            label:[NSString stringWithFormat:@"%@（剩余 %ld 步）", label, (long)self.backoutRemaining]
-          cooldown:RandomBetween(1.3, 1.9)];
+  [self clickRedButtonInRegion:rect
+                          label:[NSString stringWithFormat:@"%@（剩余 %ld 步）", label, (long)self.backoutRemaining]
+                       cooldown:RandomBetween(1.3, 1.9)];
 }
 
 - (void)clickRegion:(FlowRegion)region label:(NSString *)label cooldown:(NSTimeInterval)cooldown {
@@ -863,13 +900,59 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     return;
   }
   [self emitStatus:label];
-  CGPoint global = CGPointMake(
-    self.windowBounds.origin.x + self.windowBounds.size.width * normalized.x,
-    self.windowBounds.origin.y + self.windowBounds.size.height * normalized.y
-  );
+  CGPoint global = [self globalPointForNormalized:normalized];
   [self postMouseAtPoint:global jitter:(precision ? 2.0 : 5.0)];
   self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:cooldown];
   [self pauseIfSingleStep];
+}
+
+// 用窗口内容区（已抵消阴影留白）把图内归一化坐标换算成屏幕坐标。
+- (CGPoint)globalPointForNormalized:(CGPoint)normalized {
+  CGRect rect = CGRectIsEmpty(self.contentRect) ? self.windowBounds : self.contentRect;
+  return CGPointMake(rect.origin.x + rect.size.width * normalized.x,
+                     rect.origin.y + rect.size.height * normalized.y);
+}
+
+// 直接在截图里找红色按钮本体再点它的中心，避免硬编码坐标随窗口尺寸/阴影漂移。
+- (void)clickRedButtonInRegion:(CGRect)region
+                          label:(NSString *)label
+                       cooldown:(NSTimeInterval)cooldown {
+  if (self.dryRun) {
+    [self emitStatus:[NSString stringWithFormat:@"%@｜演练，不点击", label]];
+    self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:1.6];
+    return;
+  }
+  self.actionCount++;
+  if (self.actionCount > MaxActionCount) {
+    [self stopWithStatus:[NSString stringWithFormat:@"达到操作上限 %ld，已停止", (long)MaxActionCount]];
+    return;
+  }
+  [self emitStatus:label];
+  WindowSnapshot *snapshot = [self.capture snapshotForTargetAlias:self.processName];
+  CGPoint normalized = snapshot ? [self.capture largestRedBlobCenterInRect:region image:snapshot.image] : CGPointZero;
+  if (normalized.x <= 0.0) {
+    normalized = CGPointMake(CGRectGetMidX(region), CGRectGetMidY(region));
+    WriteDiag(@"redbutton fallback label=%@", label);
+  } else {
+    WriteDiag(@"redbutton label=%@ normalized=%.4f,%.4f", label, normalized.x, normalized.y);
+  }
+  CGPoint global = [self globalPointForNormalized:normalized];
+  WriteDiag(@"redbutton global=%.1f,%.1f content=%.0f,%.0f %.0fx%.0f",
+            global.x, global.y,
+            self.contentRect.origin.x, self.contentRect.origin.y,
+            self.contentRect.size.width, self.contentRect.size.height);
+  [self postMouseAtPoint:global jitter:5.0];
+  self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:cooldown];
+  [self pauseIfSingleStep];
+}
+
+- (void)logGeometry:(WindowSnapshot *)snapshot {
+  WriteDiag(@"geometry bounds=%.0f,%.0f %.0fx%.0f image=%zux%zu content=%.0f,%.0f %.0fx%.0f",
+            snapshot.bounds.origin.x, snapshot.bounds.origin.y,
+            snapshot.bounds.size.width, snapshot.bounds.size.height,
+            CGImageGetWidth(snapshot.image), CGImageGetHeight(snapshot.image),
+            self.contentRect.origin.x, self.contentRect.origin.y,
+            self.contentRect.size.width, self.contentRect.size.height);
 }
 
 - (void)pressReturnWithLabel:(NSString *)label cooldown:(NSTimeInterval)cooldown {

@@ -40,6 +40,47 @@ typedef struct {
   double luminance;
 } PixelCounts;
 
+// 裁出指定归一化区域并转成 RGBA 像素；调用方负责 free。
+static unsigned char *CopyRegionPixels(CGRect rect,
+                                       CGImageRef image,
+                                       size_t *outWidth,
+                                       size_t *outHeight) {
+  CGRect pixelRect = CGRectMake(
+    rect.origin.x * CGImageGetWidth(image),
+    rect.origin.y * CGImageGetHeight(image),
+    rect.size.width * CGImageGetWidth(image),
+    rect.size.height * CGImageGetHeight(image)
+  );
+  CGImageRef cropped = CGImageCreateWithImageInRect(image, pixelRect);
+  if (!cropped) return NULL;
+  size_t width = CGImageGetWidth(cropped);
+  size_t height = CGImageGetHeight(cropped);
+  size_t bytesPerRow = width * 4;
+  unsigned char *buffer = calloc(height, bytesPerRow);
+  CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+  CGContextRef context = CGBitmapContextCreate(buffer, width, height, 8, bytesPerRow, colorSpace,
+                                               kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CGContextDrawImage(context, CGRectMake(0, 0, width, height), cropped);
+  CGContextRelease(context);
+  CGColorSpaceRelease(colorSpace);
+  CGImageRelease(cropped);
+  *outWidth = width;
+  *outHeight = height;
+  return buffer;
+}
+
+static BOOL IsRedPixel(const unsigned char *pixel) {
+  return pixel[0] > 80 && pixel[0] > pixel[1] * 2 && pixel[0] > pixel[2] * 2;
+}
+
+static CGFloat ScaleForRect(CGRect rect) {
+  NSPoint center = NSMakePoint(CGRectGetMidX(rect), CGRectGetMidY(rect));
+  for (NSScreen *screen in NSScreen.screens) {
+    if (NSPointInRect(center, screen.frame)) return screen.backingScaleFactor;
+  }
+  return NSScreen.mainScreen.backingScaleFactor ?: 1.0;
+}
+
 static BOOL StringMatchesTarget(NSString *value, NSString *targetAlias, BOOL allowShortAlias) {
   if (value.length == 0) return NO;
   NSMutableArray<NSString *> *aliases = [NSMutableArray arrayWithArray:@[@"world of warcraft", @"魔兽世界"]];
@@ -303,4 +344,88 @@ static BOOL StringMatchesTarget(NSString *value, NSString *targetAlias, BOOL all
   }
   return total > 0 ? (double)changed / (double)total : 0.0;
 }
+
+- (CGPoint)largestRedBlobCenterInRect:(CGRect)rect image:(CGImageRef)image {
+  if (!image) return CGPointZero;
+  size_t width = 0, height = 0;
+  unsigned char *pixels = CopyRegionPixels(rect, image, &width, &height);
+  if (!pixels || width == 0 || height == 0) {
+    free(pixels);
+    return CGPointZero;
+  }
+
+  // 4 邻接连通域，保留面积最大的那一块红（按钮本身是一个实心红块）。
+  unsigned char *mask = calloc(width * height, 1);
+  for (size_t index = 0; index < width * height; index++) {
+    mask[index] = IsRedPixel(pixels + index * 4) ? 1 : 0;
+  }
+  size_t bestCount = 0;
+  size_t bestMinX = 0, bestMaxX = 0, bestMinY = 0, bestMaxY = 0;
+  size_t *stack = calloc(width * height, sizeof(size_t));
+  for (size_t index = 0; index < width * height; index++) {
+    if (!mask[index]) continue;
+    size_t top = 0;
+    stack[top++] = index;
+    mask[index] = 2;
+    size_t count = 0, minX = width, maxX = 0, minY = height, maxY = 0;
+    while (top > 0) {
+      size_t current = stack[--top];
+      size_t x = current % width;
+      size_t y = current / width;
+      count++;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      const size_t neighbors[4] = {current - 1, current + 1, current - width, current + width};
+      for (int direction = 0; direction < 4; direction++) {
+        size_t neighbor = neighbors[direction];
+        if (neighbor >= width * height) continue;
+        if (direction == 0 && x == 0) continue;
+        if (direction == 1 && x == width - 1) continue;
+        if (direction == 2 && y == 0) continue;
+        if (direction == 3 && y == height - 1) continue;
+        if (mask[neighbor] != 1) continue;
+        mask[neighbor] = 2;
+        stack[top++] = neighbor;
+      }
+    }
+    if (count > bestCount) {
+      bestCount = count;
+      bestMinX = minX; bestMaxX = maxX; bestMinY = minY; bestMaxY = maxY;
+    }
+  }
+  free(stack);
+  free(mask);
+  free(pixels);
+  if (bestCount == 0) return CGPointZero;
+  return CGPointMake(
+    rect.origin.x + ((double)bestMinX + (double)bestMaxX) / 2.0 / (double)width * rect.size.width,
+    rect.origin.y + ((double)bestMinY + (double)bestMaxY) / 2.0 / (double)height * rect.size.height
+  );
+}
+
+- (CGRect)contentRectForSnapshot:(WindowSnapshot *)snapshot {
+  CGRect bounds = snapshot.bounds;
+  CGImageRef image = snapshot.image;
+  if (!image) return bounds;
+  CGFloat scale = ScaleForRect(bounds);
+  CGFloat imageWidth = CGImageGetWidth(image);
+  CGFloat imageHeight = CGImageGetHeight(image);
+  CGFloat widthPoints = imageWidth;
+  CGFloat heightPoints = imageHeight;
+  if (fabs(imageWidth - bounds.size.width) > 3.0) {
+    // 截图为设备像素，换算成点再与窗口边界比较，差值即阴影留白。
+    widthPoints = imageWidth / scale;
+    heightPoints = imageHeight / scale;
+  }
+  CGFloat insetX = (bounds.size.width - widthPoints) / 2.0;
+  CGFloat insetY = (bounds.size.height - heightPoints) / 2.0;
+  if (insetX < -2.0 || insetY < -2.0) return bounds;
+  return CGRectMake(bounds.origin.x + insetX,
+                    bounds.origin.y + insetY,
+                    widthPoints,
+                    heightPoints);
+}
+
 @end

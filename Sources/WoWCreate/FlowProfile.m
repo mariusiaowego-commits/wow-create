@@ -13,6 +13,8 @@ static const CGRect kRegions[FlowRegionCount] = {
   [FlowRegionNameField] = {{0.290, 0.096}, {0.140, 0.022}},
   [FlowRegionBottomRight] = {{0.805, 0.912}, {0.150, 0.039}},
   [FlowRegionBottomLeft] = {{0.041, 0.912}, {0.150, 0.039}},
+  [FlowRegionBottomRightSearch] = {{0.700, 0.880}, {0.300, 0.110}},
+  [FlowRegionBottomLeftSearch] = {{0.020, 0.880}, {0.250, 0.110}},
 };
 
 static const CGPoint kPoints[FlowPointCount] = {
@@ -45,8 +47,11 @@ CGPoint FlowPointValue(FlowPoint point) {
 
 FlowScreen FlowClassifyScreen(FlowRatioBlock redRatio, FlowRatioBlock brightness) {
   // Order matters: modal, then screens that share red accents, then icon-only screens.
+  // 角色创建界面里角色模型穿红衣，会让“弹窗按钮”区域变红；左侧部落旗帜是深红大色块，
+  // 用它排除创建界面，避免把红衣当成弹窗按钮而误按 Enter 跳过职业选择。
   if (redRatio(FlowRegionRect(FlowRegionDialogOk)) > 0.30 &&
-      brightness(FlowRegionRect(FlowRegionNameField)) < 45.0) {
+      brightness(FlowRegionRect(FlowRegionNameField)) < 45.0 &&
+      redRatio(FlowRegionRect(FlowRegionHordeBanner)) < 0.20) {
     return FlowScreenFailureDialog;
   }
   if (redRatio(FlowRegionRect(FlowRegionLoginButton)) > 0.40) return FlowScreenLogin;

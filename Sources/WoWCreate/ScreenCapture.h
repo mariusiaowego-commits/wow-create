@@ -23,6 +23,10 @@ NS_ASSUME_NONNULL_BEGIN
                                   image:(CGImageRef)image;
 // 两张图在给定区域内的差异比例（亮度差 > 30 记为变化），用于判断“输入是否真的进去了”。
 - (double)changeRatioInRect:(CGRect)rect from:(CGImageRef)before to:(CGImageRef)after;
+// 在给定区域内找最大的红色连通块，返回其在整图归一化坐标下的中心点；找不到返回 CGPointZero。
+- (CGPoint)largestRedBlobCenterInRect:(CGRect)rect image:(CGImageRef)image;
+// 窗口“内容区”在屏幕上的矩形：kCGWindowBounds 可能含窗口阴影，用截图像素尺寸反推后抵消。
+- (CGRect)contentRectForSnapshot:(WindowSnapshot *)snapshot;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -28,6 +28,9 @@ typedef NS_ENUM(NSInteger, FlowRegion) {
   FlowRegionNameField,
   FlowRegionBottomRight,
   FlowRegionBottomLeft,
+  // 红色按钮的搜索区（比按钮本体大，用于在截图里定位按钮再点它的中心）
+  FlowRegionBottomRightSearch,
+  FlowRegionBottomLeftSearch,
   FlowRegionCount,
 };
 

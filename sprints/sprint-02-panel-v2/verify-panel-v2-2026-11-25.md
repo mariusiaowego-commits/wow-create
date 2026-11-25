@@ -168,3 +168,72 @@ EditBox 没拿到焦点，随后按键全部落空。x 也没问题（框中心 
 
 - `skipped`：真实建号端到端（用户手动执行）。成功判定仍是“提交后回到角色列表”的保守近似。
 - `failed`：本轮无法从 CLI 验证按键注入（终端进程 `AXIsProcessTrusted=0`），只能由 App 自带日志回报生效方式。
+
+## v0.2.9 — “完成”点不到 + 跳过职业选择（2026-11-25 晚）
+
+### 用户实测日志（v0.2.8，20:51–20:53）
+
+```
+20:51:57 识别：角色创建 → 选择部落·亡灵
+20:51:58 识别：非提交触发的弹窗 → 按 Enter 继续     ← 误判
+20:52:02 主名：试 Unicode 注入
+20:52:05 主名 ask 已填入（⌘V 粘贴 3.36%）
+20:52:08 副名 timemachine 已填入（⌘V 粘贴 5.97%）
+20:52:09 识别：命名界面 → 点击“完成”
+20:52:21 命名界面未变化 → 重试“完成” (2/4) … (4/4)
+20:53:05 提交后界面未变化，已停止
+```
+
+日志里**没有“选择牧师”这一行**：流程在选完种族后被误判成弹窗并按了 Enter，直接跳到命名界面，
+所以职业根本没被选。填名本身已成功（`⌘V 粘贴 3.36% / 5.97%`，像素校验通过）。
+
+### 根因 1：创建界面被误判成“阵营不平衡弹窗”
+
+弹窗判据是 `redRatio(DialogOk) > 0.30 && brightness(NameField) < 45`。
+用户截图里角色模型穿**红色上衣**，该区域整片红 → 命中判据 → 误按 Enter。
+
+实测证据（`/tmp/wscan`）：
+
+| 图 | 区域 | 红色占比 |
+|---|---|---|
+| creation.png（角色创建） | 部落旗帜 `0.145,0.200,0.090,0.600` | 49264 px（近满幅） |
+| naming.png（命名界面） | 同上 | 0 px |
+
+修复：`FlowClassifyScreen` 的弹窗判据追加 `redRatio(HordeBanner) < 0.20`，
+创建界面有深红部落大色块 → 不再误判；命名界面无红 → 弹窗照常识别。
+
+### 根因 2：“完成”点击落空（窗口阴影）
+
+实测（`/tmp/wscan` + `/tmp/blobtest`）：
+
+| 目标 | 截图内归一化中心 | 硬编码点击点 |
+|---|---|---|
+| 完成（naming.png） | `0.8813, 0.9364` | `0.8807, 0.9324` |
+| 后退（naming.png） | `0.1180, 0.9364` | — |
+| 牧师图标（用户截图2） | `0.6188`（实测列块） | `0.6180` |
+
+坐标本身是对的，说明偏差来自**图像归一化坐标 → 屏幕坐标**这一步：
+`kCGWindowBounds` 含 macOS 窗口阴影留白，而截图像素对应的是无阴影的内容区，
+换算误差随 y 线性放大 —— 顶部姓名框只偏约 4pt（仍命中，名字能填进去），
+底部“完成”偏约 37pt（直接落到按钮下方空白，点空）。
+
+修复：
+- `ScreenCapture.contentRectForSnapshot:` 用截图像素尺寸 ÷ 屏幕缩放 反推内容区，
+  与 `kCGWindowBounds` 求差得到阴影留白并抵消（两边一致时 inset=0，行为不变）。
+- `ScreenCapture.largestRedBlobCenterInRect:` 在截图里做 4 邻接连通域，取最大红块中心，
+  `完成 / 自定义外观 / 后退` 一律点实测出来的按钮本体中心，不再依赖硬编码点。
+  fixture 验证：naming.png 与 creation.png 均测得 `完成 (0.8813, 0.9355)`、`后退 (0.1180, 0.9355)`。
+- 新增诊断日志 `/tmp/wowcreate.log`：每 15 帧记录一次 `bounds / image 尺寸 / contentRect`，
+  每次红块点击记录归一化中心与全局坐标，便于事后核对。
+
+### 数字
+
+- `./Scripts/build.sh` → `built: build/WoWCreate.app`
+- `./Scripts/test-classify.sh /tmp/wow-fixtures` → `11 passed, 0 failed, 0 skipped`
+- `plutil -p build/WoWCreate.app/Contents/Info.plist` → `CFBundleShortVersionString = 0.2.9`
+
+### failed / skipped
+
+- `skipped`：真实建号端到端仍需用户执行；窗口阴影是否为真实偏差量，待 `/tmp/wowcreate.log` 落盘后核对。
+- `skipped`：AX（辅助功能 API）读取窗口内容区作为第二来源，本轮未实现，先用图像反推法；
+  若日志显示 inset 仍为 0 且点击依旧落空，再补 AX 方案。
