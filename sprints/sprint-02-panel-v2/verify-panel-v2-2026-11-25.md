@@ -10,7 +10,7 @@ created: 2026-11-25
 ## 命令与输出
 
 - `./Scripts/build.sh` → `built: build/WoWCreate.app`。
-- `PlistBuddy -c 'Print :CFBundleShortVersionString'` → `0.2.2`。
+- `PlistBuddy -c 'Print :CFBundleShortVersionString'` → `0.2.3`。
 - `./Scripts/test-classify.sh /tmp/wow-fixtures` → `9 passed, 0 failed, 0 skipped`。
 
 ## UI 实测
@@ -26,7 +26,9 @@ created: 2026-11-25
   `磁盘  …  ✓ 已是最新`
   `权限  辅助功能 ✓/✗ · 屏幕录制 ✓/✗`
 - 锚定：状态栏按钮未布局（`{{0,-11}}`）时拒绝锚定，改为 50ms 轮询，避免首帧闪到屏幕左缘。
-- 运行期间面板 `orderFrontRegardless` 常驻，失焦/点击/切换 App 不收起；停止后恢复自动收起。
+- 运行期间面板 `orderFrontRegardless` 常驻；0.2.3 起任何失焦/点击都不再自动收起，仅手动关闭。
+- 弹窗识别：`redRatio(DialogOk) > 0.30` 且 `brightness(NameField) < 45`；非提交触发的弹窗只关闭、不记失败。
+- 拟人点击：犹豫 120–380ms；弧线 7–13 步；20% 旁移再回；25% 过冲 16px 后修正；落点 ±5px 抖动；按住 55–130ms。
 
 ## 数字
 

@@ -45,7 +45,10 @@ CGPoint FlowPointValue(FlowPoint point) {
 
 FlowScreen FlowClassifyScreen(FlowRatioBlock redRatio, FlowRatioBlock brightness) {
   // Order matters: modal, then screens that share red accents, then icon-only screens.
-  if (redRatio(FlowRegionRect(FlowRegionDialogOk)) > 0.30) return FlowScreenFailureDialog;
+  if (redRatio(FlowRegionRect(FlowRegionDialogOk)) > 0.30 &&
+      brightness(FlowRegionRect(FlowRegionNameField)) < 45.0) {
+    return FlowScreenFailureDialog;
+  }
   if (redRatio(FlowRegionRect(FlowRegionLoginButton)) > 0.40) return FlowScreenLogin;
   if (redRatio(FlowRegionRect(FlowRegionRuleCancel)) > 0.50 &&
       redRatio(FlowRegionRect(FlowRegionRuleSelect)) > 0.50) {

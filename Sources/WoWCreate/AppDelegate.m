@@ -37,8 +37,6 @@
 @property (nonatomic, strong) NSTextField *hotKeyRecordLabel;
 @property (nonatomic, strong) id localKeyMonitor;
 @property (nonatomic, strong) id globalKeyMonitor;
-@property (nonatomic, strong) id panelDismissMonitor;
-@property (nonatomic, strong) id appActivationObserver;
 @property (nonatomic, copy, nullable) NSString *lastStatus;
 @property (nonatomic, assign) BOOL pendingShowActivating;
 @property (nonatomic, assign) NSInteger pendingShowAttempts;
@@ -108,17 +106,6 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   [self.hotKey start];
 
   self.currentVersion = [self versionStringFromInfo:NSBundle.mainBundle.infoDictionary];
-  self.appActivationObserver = [NSWorkspace.sharedWorkspace.notificationCenter
-    addObserverForName:NSWorkspaceDidActivateApplicationNotification
-    object:nil
-    queue:NSOperationQueue.mainQueue
-    usingBlock:^(NSNotification *note) {
-      NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
-      if (app.bundleIdentifier && ![app.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier] &&
-          weakSelf.panelWindow.isVisible && !weakSelf.engine.isRunning) {
-        [weakSelf hidePanel];
-      }
-    }];
 
   [self showPanelActivating:NO];
   [self appendLog:[NSString stringWithFormat:@"WoWCreate %@ 已就绪", self.currentVersion ?: @"?"]];
@@ -145,10 +132,6 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
   (void)notification;
-  if (self.appActivationObserver) {
-    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self.appActivationObserver];
-  }
-  [self removePanelDismissMonitor];
   [self.engine stop];
 }
 
@@ -398,13 +381,6 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
                                           forKey:@"PanelCustomFrame"];
 }
 
-- (NSRect)statusItemScreenRect {
-  NSWindow *statusWindow = self.statusItem.button.window;
-  if (!statusWindow) return NSZeroRect;
-  NSRect buttonRect = [self.statusItem.button convertRect:self.statusItem.button.bounds toView:nil];
-  return [statusWindow convertRectToScreen:buttonRect];
-}
-
 - (void)togglePanel {
   if (self.panelWindow.isVisible) {
     [self hidePanel];
@@ -439,7 +415,6 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   } else {
     [self.panelWindow orderFrontRegardless];
   }
-  [self installPanelDismissMonitor];
   [self scheduleReanchor];
 }
 
@@ -460,7 +435,6 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
         [strongSelf.panelWindow makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
       }
-      [strongSelf installPanelDismissMonitor];
       [strongSelf scheduleReanchor];
     } else {
       [strongSelf schedulePendingShow];
@@ -482,47 +456,11 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
 
 - (void)hidePanel {
   self.pendingShowAttempts = 0;
-  [self removePanelDismissMonitor];
   [self.panelWindow orderOut:nil];
   self.engine.panelOpen = NO;
   if (self.engine.isRunning && NSApp.isActive) {
     [self activateTargetApplication];
   }
-}
-
-- (void)installPanelDismissMonitor {
-  if (self.panelDismissMonitor) return;
-  __weak AppDelegate *weakSelf = self;
-  self.panelDismissMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown |
-                                                                          NSEventMaskRightMouseDown
-                                                                   handler:^(NSEvent *event) {
-    (void)event;
-    dispatch_async(dispatch_get_main_queue(), ^{
-      AppDelegate *strongSelf = weakSelf;
-      if (!strongSelf || !strongSelf.panelWindow.isVisible) return;
-      if (strongSelf.engine.isRunning) return;
-      NSPoint mouse = NSEvent.mouseLocation;
-      if (NSPointInRect(mouse, strongSelf.panelWindow.frame)) return;
-      NSRect statusRect = [strongSelf statusItemScreenRect];
-      if (!NSIsEmptyRect(statusRect) && NSPointInRect(mouse, statusRect)) return;
-      [strongSelf hidePanel];
-    });
-  }];
-}
-
-- (void)removePanelDismissMonitor {
-  if (!self.panelDismissMonitor) return;
-  [NSEvent removeMonitor:self.panelDismissMonitor];
-  self.panelDismissMonitor = nil;
-}
-
-- (void)windowDidResignKey:(NSNotification *)notification {
-  if (notification.object != self.panelWindow) return;
-  if (self.hotKeyRecordWindow && self.hotKeyRecordWindow.isVisible) return;
-  if (self.engine.isRunning) return;
-  NSRect statusRect = [self statusItemScreenRect];
-  if (!NSIsEmptyRect(statusRect) && NSPointInRect(NSEvent.mouseLocation, statusRect)) return;
-  [self hidePanel];
 }
 
 - (NSString *)versionStringFromInfo:(NSDictionary *)info {

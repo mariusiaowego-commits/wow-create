@@ -3,6 +3,7 @@
 #import "ScreenCapture.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <AppKit/AppKit.h>
+#import <math.h>
 
 @interface FlowEngine ()
 @property (atomic, assign, readwrite) BOOL isRunning;
@@ -45,6 +46,12 @@ static const NSTimeInterval MaxRunDuration = 1800.0;
 
 static double RandomBetween(double low, double high) {
   return low + (high - low) * (double)arc4random_uniform(10001) / 10000.0;
+}
+
+static CGPoint RandomPointNear(CGPoint point, double radius) {
+  double angle = RandomBetween(0.0, 2.0 * M_PI);
+  double distance = radius * sqrt(RandomBetween(0.15, 1.0));
+  return CGPointMake(point.x + cos(angle) * distance, point.y + sin(angle) * distance);
 }
 
 static CGKeyCode KeyCodeForCharacter(unichar character) {
@@ -394,6 +401,13 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
     return;
   }
   self.dialogHandled = YES;
+  if (!self.submittedAt) {
+    [self clickRegion:FlowRegionDialogOk
+                label:@"识别：非提交触发的弹窗 → 点击“确定”继续"
+              cooldown:RandomBetween(1.0, 1.6)];
+    [self emitStatus:@"检测到非提交触发的弹窗，已关闭并继续创建"];
+    return;
+  }
   self.submittedAt = nil;
   self.failureCount++;
   if (self.failureCount >= MaxFailureCount) {
@@ -628,34 +642,62 @@ static CGKeyCode KeyCodeForCharacter(unichar character) {
   CFRelease(up);
 }
 
-- (void)postMouseAtPoint:(CGPoint)point {
-  CGPoint jittered = CGPointMake(
-    point.x + ((double)arc4random_uniform(401) / 100.0 - 2.0),
-    point.y + ((double)arc4random_uniform(401) / 100.0 - 2.0)
-  );
-  CGPoint start = jittered;
-  CGEventRef current = CGEventCreate(NULL);
-  if (current) {
-    start = CGEventGetLocation(current);
-    CFRelease(current);
-  }
-  const int steps = 4;
+- (CGPoint)mouseLocation {
+  CGEventRef event = CGEventCreate(NULL);
+  if (!event) return CGPointZero;
+  CGPoint location = CGEventGetLocation(event);
+  CFRelease(event);
+  return location;
+}
+
+- (void)moveMouseTo:(CGPoint)target delayLow:(double)low delayHigh:(double)high {
+  CGPoint start = [self mouseLocation];
+  double dx = target.x - start.x;
+  double dy = target.y - start.y;
+  double length = sqrt(dx * dx + dy * dy);
+  if (length < 0.5) return;
+  double bow = RandomBetween(3.0, 14.0) * (arc4random_uniform(2) ? 1.0 : -1.0);
+  double nx = -dy / length;
+  double ny = dx / length;
+  int steps = (int)RandomBetween(7, 13);
   for (int i = 1; i <= steps; i++) {
     double t = (double)i / steps;
-    CGPoint step = CGPointMake(start.x + (jittered.x - start.x) * t,
-                               start.y + (jittered.y - start.y) * t);
+    double eased = t * t * (3.0 - 2.0 * t);
+    double offset = sin(M_PI * t) * bow;
+    CGPoint step = CGPointMake(start.x + dx * eased + nx * offset,
+                               start.y + dy * eased + ny * offset);
     CGEventRef move = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, step, kCGMouseButtonLeft);
     CGEventPost(kCGHIDEventTap, move);
     CFRelease(move);
-    usleep((useconds_t)(RandomBetween(8, 16) * 1000));
+    usleep((useconds_t)(RandomBetween(low, high) * 1000));
   }
-  CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, jittered, kCGMouseButtonLeft);
+}
+
+- (void)postMouseAtPoint:(CGPoint)point {
+  usleep((useconds_t)(RandomBetween(120, 380) * 1000));
+  if (arc4random_uniform(100) < 20) {
+    CGPoint glance = RandomPointNear([self mouseLocation], RandomBetween(40, 90));
+    [self moveMouseTo:glance delayLow:12 delayHigh:26];
+    usleep((useconds_t)(RandomBetween(90, 240) * 1000));
+  }
+  CGPoint target = RandomPointNear(point, 5.0);
+  if (arc4random_uniform(100) < 25) {
+    CGPoint overshoot = RandomPointNear(target, 16.0);
+    [self moveMouseTo:overshoot delayLow:9 delayHigh:20];
+    usleep((useconds_t)(RandomBetween(50, 140) * 1000));
+  }
+  [self moveMouseTo:target delayLow:9 delayHigh:22];
+  usleep((useconds_t)(RandomBetween(60, 150) * 1000));
+  CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, target, kCGMouseButtonLeft);
   CGEventPost(kCGHIDEventTap, down);
-  usleep((useconds_t)(RandomBetween(55, 105) * 1000));
-  CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, jittered, kCGMouseButtonLeft);
+  usleep((useconds_t)(RandomBetween(55, 130) * 1000));
+  CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, target, kCGMouseButtonLeft);
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);
+  if (arc4random_uniform(100) < 30) {
+    [self moveMouseTo:RandomPointNear(target, 3.0) delayLow:14 delayHigh:30];
+  }
 }
 
 - (void)emitFlow {
