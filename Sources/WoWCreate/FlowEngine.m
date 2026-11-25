@@ -438,7 +438,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 - (void)handleCreation {
   if (self.creationStep >= 4) {
     NSTimeInterval waited = self.creationStepAt ? -self.creationStepAt.timeIntervalSinceNow : 0;
-    if (waited > 5.0 && self.creationRetries < 2) {
+    if (waited > 18.0 && self.creationRetries < 2) {
       self.creationRetries++;
       self.creationStep = 2;
       self.creationClicks = 0;
@@ -595,7 +595,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         return;
       }
       if (self.submitCount < 4) {
-        if (sinceSubmit <= 12) return;
+        // 服务器实测要 36–40 秒才回阵营提示，太急着重连点只是重复提交。
+        if (sinceSubmit <= 20) return;
         self.submitCount++;
         self.submittedAt = [NSDate date];
         [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
@@ -603,8 +604,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
                              cooldown:RandomBetween(3.0, 4.2)];
         return;
       }
-      if (sinceSubmit > 20) {
-        [self stopWithStatus:@"提交后界面未变化，已停止（请检查是否被其他弹窗拦截）"];
+      if (sinceSubmit > 40) {
+        [self stopWithStatus:@"提交后 40 秒界面仍未变化，已停止（请检查是否被其他弹窗拦截）"];
       }
       break;
     }
