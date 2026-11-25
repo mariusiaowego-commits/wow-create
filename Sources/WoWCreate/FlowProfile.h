@@ -31,6 +31,8 @@ typedef NS_ENUM(NSInteger, FlowRegion) {
   // 红色按钮的搜索区（比按钮本体大，用于在截图里定位按钮再点它的中心）
   FlowRegionBottomRightSearch,
   FlowRegionBottomLeftSearch,
+  // 弹窗“确定”按钮的搜索区（按钮宽度随文案变化，用大区域找红块）
+  FlowRegionDialogOkSearch,
   FlowRegionCount,
 };
 

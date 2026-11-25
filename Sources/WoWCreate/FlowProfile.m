@@ -15,6 +15,7 @@ static const CGRect kRegions[FlowRegionCount] = {
   [FlowRegionBottomLeft] = {{0.041, 0.912}, {0.150, 0.039}},
   [FlowRegionBottomRightSearch] = {{0.700, 0.880}, {0.300, 0.110}},
   [FlowRegionBottomLeftSearch] = {{0.020, 0.880}, {0.250, 0.110}},
+  [FlowRegionDialogOkSearch] = {{0.380, 0.510}, {0.240, 0.100}},
 };
 
 static const CGPoint kPoints[FlowPointCount] = {

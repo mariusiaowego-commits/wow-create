@@ -346,8 +346,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
 
   if (self.backoutActive) {
-    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 25.0) {
-      [self stopWithStatus:@"失败回退超时（25 秒未回到登录界面），已停止"];
+    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 45.0) {
+      [self stopWithStatus:@"失败回退超时（45 秒未回到登录界面），已停止"];
       return;
     }
     [self handleBackoutForScreen:screen];
@@ -587,6 +587,13 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         return;
       }
       NSTimeInterval sinceSubmit = -self.submittedAt.timeIntervalSinceNow;
+      // “完成”变灰 = 服务器已收到请求，这时再点没有意义，只会刷屏式连点。
+      if (!self.submitButtonReady) {
+        if (sinceSubmit > 45) {
+          [self stopWithStatus:@"“完成”已变灰但 45 秒内没有服务器回应，已停止"];
+        }
+        return;
+      }
       if (self.submitCount < 4) {
         if (sinceSubmit <= 12) return;
         self.submitCount++;
@@ -594,7 +601,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         [self clickRedButtonInRegion:FlowRegionRect(FlowRegionBottomRightSearch)
                                 label:[NSString stringWithFormat:@"命名界面未变化 → 重试“完成” (%ld/4)", (long)self.submitCount]
                              cooldown:RandomBetween(3.0, 4.2)];
-      } else if (sinceSubmit > 20) {
+        return;
+      }
+      if (sinceSubmit > 20) {
         [self stopWithStatus:@"提交后界面未变化，已停止（请检查是否被其他弹窗拦截）"];
       }
       break;
@@ -786,15 +795,17 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 }
 
 - (void)handleFailureDialog {
+  // 弹窗是 Lua 弹窗，按 Enter 在 WoW 里是“打开聊天输入框”，关不掉它，只能点“确定”。
   if (self.dialogHandled) {
     [self emitStatus:@"等待失败弹窗关闭…"];
     return;
   }
   self.dialogHandled = YES;
   if (!self.submittedAt) {
-    [self pressReturnWithLabel:@"识别：非提交触发的弹窗 → 按 Enter 继续"
-                      cooldown:RandomBetween(1.0, 1.6)];
-    [self emitStatus:@"检测到非提交触发的弹窗，已关闭并继续创建"];
+    [self clickRedButtonInRegion:FlowRegionRect(FlowRegionDialogOkSearch)
+                            label:@"识别：非提交触发的弹窗 → 点击“确定”继续"
+                         cooldown:RandomBetween(1.0, 1.6)];
+    [self emitStatus:@"检测到非提交触发的弹窗，已点击“确定”并继续创建"];
     return;
   }
   self.submittedAt = nil;
@@ -803,8 +814,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     [self stopWithStatus:[NSString stringWithFormat:@"达到失败弹窗上限 %ld，已停止", (long)MaxFailureCount]];
     return;
   }
-  [self pressReturnWithLabel:[NSString stringWithFormat:@"识别：阵营不平衡弹窗 → 按 Enter 关闭（第 %ld 次失败）", (long)self.failureCount]
-                    cooldown:RandomBetween(1.8, 2.4)];
+  [self clickRedButtonInRegion:FlowRegionRect(FlowRegionDialogOkSearch)
+                          label:[NSString stringWithFormat:@"识别：阵营不平衡弹窗 → 点击“确定”关闭（第 %ld 次失败）", (long)self.failureCount]
+                       cooldown:RandomBetween(1.4, 2.0)];
   if (self.dryRun) return;
   self.backoutRemaining = 3;
   self.backoutActive = YES;
@@ -843,6 +855,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       rect = FlowRegionRect(FlowRegionRuleCancel);
       label = @"失败回退 → 点击“取消”";
       break;
+    case FlowScreenFailureDialog:
+      // 弹窗还开着时先把它关掉，否则回退永远等不到界面切换。
+      rect = FlowRegionRect(FlowRegionDialogOkSearch);
+      label = @"失败回退 → 关闭阵营不平衡弹窗";
+      break;
     default:
       [self emitStatus:@"失败回退：等待界面切换…"];
       return;
@@ -855,7 +872,10 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
   self.backoutLastScreen = screen;
   self.backoutLastClickAt = [NSDate date];
-  self.backoutRemaining = MAX(0, self.backoutRemaining - 1);
+  // 关弹窗不消耗回退步数，否则弹窗要重试几次就没路可退了。
+  if (screen != FlowScreenFailureDialog) {
+    self.backoutRemaining = MAX(0, self.backoutRemaining - 1);
+  }
   [self clickRedButtonInRegion:rect
                           label:[NSString stringWithFormat:@"%@（剩余 %ld 步）", label, (long)self.backoutRemaining]
                        cooldown:RandomBetween(1.3, 1.9)];
@@ -941,9 +961,23 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
             global.x, global.y,
             self.contentRect.origin.x, self.contentRect.origin.y,
             self.contentRect.size.width, self.contentRect.size.height);
-  [self postMouseAtPoint:global jitter:5.0];
+  [self postFirmClickAtPoint:global];
   self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:cooldown];
   [self pauseIfSingleStep];
+}
+
+// 先把鼠标停在按钮上让游戏收到 hover，再按得久一点，避免“点了没反应”。
+- (void)postFirmClickAtPoint:(CGPoint)point {
+  [self moveMouseTo:point delayLow:10 delayHigh:22];
+  usleep((useconds_t)(RandomBetween(140, 260) * 1000));
+  CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
+  CGEventPost(kCGHIDEventTap, down);
+  usleep((useconds_t)(RandomBetween(120, 190) * 1000));
+  CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, point, kCGMouseButtonLeft);
+  CGEventPost(kCGHIDEventTap, up);
+  CFRelease(down);
+  CFRelease(up);
+  usleep((useconds_t)(RandomBetween(60, 130) * 1000));
 }
 
 - (void)logGeometry:(WindowSnapshot *)snapshot {
@@ -953,24 +987,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
             CGImageGetWidth(snapshot.image), CGImageGetHeight(snapshot.image),
             self.contentRect.origin.x, self.contentRect.origin.y,
             self.contentRect.size.width, self.contentRect.size.height);
-}
-
-- (void)pressReturnWithLabel:(NSString *)label cooldown:(NSTimeInterval)cooldown {
-  if (self.dryRun) {
-    [self emitStatus:[NSString stringWithFormat:@"%@｜演练，不按键", label]];
-    self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:1.6];
-    return;
-  }
-  self.actionCount++;
-  if (self.actionCount > MaxActionCount) {
-    [self stopWithStatus:[NSString stringWithFormat:@"达到操作上限 %ld，已停止", (long)MaxActionCount]];
-    return;
-  }
-  [self emitStatus:label];
-  usleep((useconds_t)(RandomBetween(150, 350) * 1000));
-  [self postKeyCode:KeyCodeReturn];
-  self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:cooldown];
-  [self pauseIfSingleStep];
 }
 
 - (void)pauseIfSingleStep {
