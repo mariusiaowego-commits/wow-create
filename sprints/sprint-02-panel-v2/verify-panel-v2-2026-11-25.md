@@ -604,3 +604,45 @@ $ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
 
 - `failed`：无。
 - `skipped`：方案2 的完整跑通仍需用户实机验证（本轮只验证了点击机制本身）。
+
+## v0.2.18 — 统一按住 120ms + 方案2 上限 20 次（2026-11-26 08:45）
+
+### 结论（先给判断）
+
+“后退点不动”不是客户端被锁、也不需要重启客户端；是**合成点击的按住时长不够**。
+端测（真实客户端，WoW 窗口 2048×1334）：
+
+| # | 动作 | 结果 |
+|---|---|---|
+| 1 | CUA 点命名界面“后退”(240,1269)，默认时长 ×2 | 无反应（光标已停在按钮上） |
+| 2 | CUA 点外观面板“脸型→”(1967,556) | 生效，9→10、模型变化 |
+| 3 | CUA 点“后退”，`durationMs: 120` | 生效，回到角色创建页 |
+| 4 | CUA 点角色创建页“后退”(242,1247)=App 红块中心，默认时长 | 生效，回到规则集页 |
+
+第 2 步证明合成点击能进游戏（权限、坐标都没问题）；第 1/3 步对比证明命名界面的按钮对短点击不认，按住 120ms 即可。
+
+### 改动
+
+- `Sources/WoWCreate/FlowEngine.m:178` 新增 `kClickHoldMicros = 120 * 1000`；
+  `:180` 新增 `MaxResubmits = 20`。
+- `postFirmClickAtPoint:`（`:1119` 起）5 档加码统一 `hold = kClickHoldMicros`，只改接近方式；
+  `postMouseAtPoint:`（`:1337` 起）按住时长由 55–130ms 改为 120ms。
+- 两条路径的 down/up 事件都设 `kCGMouseEventClickState = 1`。
+- 删除 v0.2.17 写进回退超时文案的“需重启客户端”说法（用户判断不成立）。
+- 方案2 上限：`didEnterScreen`（`:418`）改为 `resubmitCount < MaxResubmits` 才原地重提，否则转方案1 回退并提示
+  “原地重提已满 20 次 → 转回退重连”；每次原地重提 `resubmitCount++`（`:667`，状态显示“第 n/20 次”）；
+  进入 `FlowScreenLogin`（`:438`）计数归零，回退重连后重新给 20 次。
+- `AppDelegate.m:266` 提示文案改为“方案2＝原地重提（最多 20 次，之后自动转方案1 回退重连）”。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：方案2 连做 20 次后转回退的真实端到端未跑（需用户实机，且要连续 20 次失败才触发）；
+  本轮只做了代码路径复核与分类回归。

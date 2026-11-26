@@ -41,6 +41,7 @@
 @property (nonatomic, strong, nullable) NSDate *dialogAbsentSince;
 @property (nonatomic, assign) BOOL resubmitPending;
 @property (nonatomic, strong, nullable) NSDate *resubmitPendingSince;
+@property (nonatomic, assign) NSInteger resubmitCount;
 @property (nonatomic, assign) BOOL pendingBackout;
 @property (nonatomic, assign) pid_t windowPid;
 @property (nonatomic, assign) BOOL rulePvPClicked;
@@ -173,6 +174,10 @@ static NSString *TextInputMethodName(TextInputMethod method) {
 static const NSInteger kMaxNamingFillRetries = 2;
 static const NSInteger MaxSubmitAttempts = 6;
 static const NSInteger MaxDialogAttempts = 6;
+// 游戏按钮要按住 120ms 才认（实测：默认时长的合成点击对命名界面“后退”无效，按住 120ms 才生效）。
+static const useconds_t kClickHoldMicros = 120 * 1000;
+// 方案2 原地重提最多连做 20 次，之后转方案1 回退重连，再继续下一批 20 次。
+static const NSInteger MaxResubmits = 20;
 static const double kNameFieldChangeThreshold = 0.008;
 
 static NSString *CopyCurrentInputSourceID(void) {
@@ -257,6 +262,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.dialogAbsentSince = nil;
   self.resubmitPending = NO;
   self.resubmitPendingSince = nil;
+  self.resubmitCount = 0;
   self.singleStepPaused = NO;
   self.cycleCount = 0;
   self.failureCount = 0;
@@ -374,8 +380,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
   if (self.backoutActive) {
     if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 75.0) {
-      [self stopWithStatus:@"失败回退超时（75 秒未回到登录界面），已停止。"
-                            @"官方公告：短时间创建次数过多会限制创建，需重启游戏客户端才恢复"];
+      [self stopWithStatus:@"失败回退超时（75 秒未回到登录界面），已停止"];
       return;
     }
     [self handleBackoutForScreen:screen];
@@ -410,11 +415,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 - (void)didEnterScreen:(FlowScreen)screen from:(FlowScreen)previous {
   if (previous == FlowScreenFailureDialog && self.pendingBackout) {
     self.pendingBackout = NO;
-    if (self.strategy == FlowStrategyResubmit) {
+    if (self.strategy == FlowStrategyResubmit && self.resubmitCount < MaxResubmits) {
       // 方案2：弹窗关掉就留在命名界面，重新提交一次，不回退也不重连。
       self.resubmitPending = YES;
       self.resubmitPendingSince = [NSDate date];
     } else {
+      if (self.strategy == FlowStrategyResubmit) {
+        [self emitStatus:[NSString stringWithFormat:@"原地重提已满 %ld 次 → 转回退重连", (long)MaxResubmits]];
+      }
       // 方案1：弹窗确认已关闭，这时才开始回退流程。
       self.backoutActive = YES;
       self.backoutRemaining = 3;
@@ -427,6 +435,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   switch (screen) {
     case FlowScreenLogin:
       self.submittedAt = nil;
+      self.resubmitCount = 0;
       self.backoutActive = NO;
       self.backoutRemaining = 0;
       self.backoutLastScreen = FlowScreenUnknown;
@@ -655,7 +664,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         self.submittedAt = [NSDate date];
         self.dialogAttempts = 0;
         self.dialogHandled = NO;
-        [self emitStatus:@"方案2：弹窗已关闭 → 原地重新提交"];
+        self.resubmitCount++;
+        [self emitStatus:[NSString stringWithFormat:@"方案2：弹窗已关闭 → 原地重新提交（第 %ld/%ld 次）",
+                                                    (long)self.resubmitCount, (long)MaxResubmits]];
         [self submitNameWithAttempt:1];
         return;
       }
@@ -1098,12 +1109,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   [self pauseIfSingleStep];
 }
 
-// 同一个按钮连点没反应时逐级加码，每级仍然只发一次点击（回退流程“一次点击退一步”不能错乱）：
-// 0 标准 → 1 加长悬停+加长按住 → 2 先移开再移回（逼出新的 mouse-enter）→ 3 换点位 → 4 双击。
+// 连点没反应时逐级加码，但每级都保持“按住 120ms”，只改接近方式；每级只发一次点击，回退计数不会错乱：
+// 0 标准 → 1 加长悬停 → 2 先移开再移回（逼出新的 mouse-enter）→ 3 换点位 → 4 双击。
 - (void)postFirmClickAtPoint:(CGPoint)point attempt:(NSInteger)attempt {
   NSInteger level = attempt > 0 ? (attempt - 1) % 5 : 0;
   CGPoint target = point;
-  double hold = RandomBetween(160, 260);
+  const useconds_t hold = kClickHoldMicros;
   switch (level) {
     case 0:
       [self moveMouseTo:point delayLow:10 delayHigh:22];
@@ -1112,7 +1123,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     case 1:
       [self moveMouseTo:point delayLow:8 delayHigh:18];
       usleep((useconds_t)(RandomBetween(500, 800) * 1000));
-      hold = RandomBetween(300, 450);
       break;
     case 2: {
       CGPoint away = RandomPointNear(point, RandomBetween(30, 55));
@@ -1134,9 +1144,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
   WriteDiag(@"click level=%ld point=%.1f,%.1f", (long)level, target.x, target.y);
   CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, target, kCGMouseButtonLeft);
+  CGEventSetIntegerValueField(down, kCGMouseEventClickState, 1);
   CGEventPost(kCGHIDEventTap, down);
-  usleep((useconds_t)(hold * 1000));
+  usleep(hold);
   CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, target, kCGMouseButtonLeft);
+  CGEventSetIntegerValueField(up, kCGMouseEventClickState, 1);
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);
@@ -1145,7 +1157,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     usleep((useconds_t)(RandomBetween(90, 150) * 1000));
     CGEventRef down2 = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, target, kCGMouseButtonLeft);
     CGEventPost(kCGHIDEventTap, down2);
-    usleep((useconds_t)(hold * 1000));
+    usleep(hold);
     CGEventRef up2 = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, target, kCGMouseButtonLeft);
     CGEventPost(kCGHIDEventTap, up2);
     CFRelease(down2);
@@ -1324,9 +1336,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   [self moveMouseTo:target delayLow:9 delayHigh:22];
   usleep((useconds_t)(RandomBetween(60, 150) * 1000));
   CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, target, kCGMouseButtonLeft);
+  CGEventSetIntegerValueField(down, kCGMouseEventClickState, 1);
   CGEventPost(kCGHIDEventTap, down);
-  usleep((useconds_t)(RandomBetween(55, 130) * 1000));
+  // 同样按住 120ms：游戏对过短的合成点击会漏掉。
+  usleep(kClickHoldMicros);
   CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, target, kCGMouseButtonLeft);
+  CGEventSetIntegerValueField(up, kCGMouseEventClickState, 1);
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);

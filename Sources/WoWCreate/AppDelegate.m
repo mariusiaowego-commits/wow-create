@@ -263,7 +263,7 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   [content addSubview:self.stepButton];
 
   NSTextField *hint = [NSTextField labelWithString:
-    @"运行中面板常驻且不抢焦点；默认停止键 ⌃⌥⌘⇧K，可在上方重录。\n方案1＝失败后退回登录重走；方案2＝留在命名界面直接再提交。上限：40 次失败 / 30 分钟。"];
+    @"运行中面板常驻且不抢焦点；默认停止键 ⌃⌥⌘⇧K，可在上方重录。\n方案2＝原地重提（最多 20 次，之后自动转方案1 回退重连）。上限：40 次失败 / 30 分钟。"];
   hint.frame = NSMakeRect(20, 322, width - 40, 36);
   hint.font = [NSFont systemFontOfSize:11];
   hint.textColor = [NSColor colorWithWhite:0.68 alpha:1.0];
