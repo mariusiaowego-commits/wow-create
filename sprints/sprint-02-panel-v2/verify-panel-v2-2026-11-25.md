@@ -694,10 +694,10 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 
 ### 改动
 
-- `FlowEngine.m:187` 新增 `kCreationLockSeconds = 42`。
-- `FlowEngine.m:441` 回退开始时 `backoutNotBefore = lastSubmitAt + 42s`；`lastSubmitAt` 在
+- `FlowEngine.m:191` 新增 `kCreationLockSeconds = 42`。
+- `FlowEngine.m:447` 回退开始时 `backoutNotBefore = lastSubmitAt + 42s`；`lastSubmitAt` 在
   `handleFailureDialog` 清空 `submittedAt` 前记录。
-- `FlowEngine.m:1019` 等待期内不发点击，每 4 秒更新一次“创建请求未结束，N 秒后再点后退”。
+- `FlowEngine.m:1037` 等待期内不发点击，每 4 秒更新一次“创建请求未结束，N 秒后再点后退”。
 - 回退总超时 75s → 100s；到登录界面或重新开始时清空等待状态。
 
 ### 命令与输出
@@ -716,3 +716,36 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 - `failed`：无。
 - `skipped`：42 秒常量取自 3 次实测（39/42/77s），第 3 例超出常量，说明锁定窗口不是严格固定；
   实机需确认“等到 42s 后第一次点击是否直接成功”。
+
+## v0.2.21 — 回退改用 ESC（2026-11-26 09:35）
+
+### 依据
+
+用户实机确认：命名界面按 ESC 直接返回上一层，鼠标点“后退”则会被吞。
+
+### 改动
+
+- `FlowEngine.m:73` 新增 `KeyCodeEscape = 53`；`:187` 新增 `MaxBackoutEsc = 6`。
+- `handleBackoutForScreen:`（`:988` 起）命名界面 / 角色创建改为 `useEscape`：
+  `postKeyCode:KeyCodeEscape`，不再取红色按钮坐标、不发鼠标事件。
+- ESC 间隔 3.6–4.4s（`nextActionAt`），避免客户端还没切完界面就连按、一次退两层。
+- 同一屏 ESC 超过 6 次未切换 → 停止并写明当前界面名，避免无限空按。
+- 未识别界面（可能是 ESC 弹出的菜单）最多补 2 次 ESC 关菜单；屏幕恢复识别后计数清零。
+- 列表页 / 规则集页仍用鼠标点击“后退/取消”（日志证明可生效，ESC 在角色列表不是返回绑定）。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.21"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：角色创建屏的 ESC、以及 ESC 是否会把角色列表弹成游戏菜单，需实机确认；
+  若 ESC 在角色列表表现不同，再单独映射那一屏的按键。

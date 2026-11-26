@@ -62,6 +62,7 @@
 @property (nonatomic, strong, nullable) NSDate *backoutNotBefore;
 @property (nonatomic, strong, nullable) NSDate *backoutWaitLoggedAt;
 @property (nonatomic, strong, nullable) NSDate *lastSubmitAt;
+@property (nonatomic, assign) NSInteger backoutUnknownEscs;
 @end
 
 static const NSInteger MaxActionCount = 400;
@@ -69,6 +70,7 @@ static const NSInteger MaxFailureCount = 40;
 static const NSInteger MaxCycleCount = 30;
 static const NSTimeInterval MaxRunDuration = 1800.0;
 static const CGKeyCode KeyCodeReturn = 36;
+static const CGKeyCode KeyCodeEscape = 53;
 
 static double RandomBetween(double low, double high) {
   return low + (high - low) * (double)arc4random_uniform(10001) / 10000.0;
@@ -181,6 +183,8 @@ static const NSInteger MaxDialogAttempts = 6;
 static const useconds_t kClickHoldMicros = 120 * 1000;
 // 方案2 原地重提最多连做 20 次，之后转方案1 回退重连，再继续下一批 20 次。
 static const NSInteger MaxResubmits = 20;
+// 同一个界面连按 ESC 的上限：防止 ESC 没有绑定“返回”时无限空按。
+static const NSInteger MaxBackoutEsc = 6;
 static const double kNameFieldChangeThreshold = 0.008;
 // 实测（2026-11-26 08:52–09:02 日志）：建号失败后“后退”连续被吞，直到提交后 39–42 秒才生效；
 // 成功点与手势档位无关，只与提交后经过的时间相关 —— 客户端要等创建请求彻底结束才解锁 UI。
@@ -282,6 +286,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.backoutNotBefore = nil;
   self.backoutWaitLoggedAt = nil;
   self.lastSubmitAt = nil;
+  self.backoutUnknownEscs = 0;
   [self emitStatus:@"已启动，等待 WoW 窗口…"];
   [self emitFlow];
   self.timer = [NSTimer scheduledTimerWithTimeInterval:0.4
@@ -422,6 +427,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 }
 
 - (void)didEnterScreen:(FlowScreen)screen from:(FlowScreen)previous {
+  if (screen != FlowScreenUnknown) self.backoutUnknownEscs = 0;
   if (previous == FlowScreenFailureDialog && self.pendingBackout) {
     self.pendingBackout = NO;
     if (self.strategy == FlowStrategyResubmit && self.resubmitCount < MaxResubmits) {
@@ -989,13 +995,15 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     return;
   }
 
-  CGRect rect;
+  CGRect rect = CGRectZero;
   NSString *label;
+  BOOL useEscape = NO;
   switch (screen) {
     case FlowScreenNaming:
     case FlowScreenCreation:
-      rect = FlowRegionRect(FlowRegionBottomLeftSearch);
-      label = @"失败回退 → 点击“后退”";
+      // 用户实测这里 ESC 就是“返回”，而且鼠标点会被客户端锁吞掉，直接走键盘。
+      label = @"失败回退 → 按 ESC 返回";
+      useEscape = YES;
       break;
     case FlowScreenPvPList:
     case FlowScreenCharacterList:
@@ -1011,6 +1019,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       [self closeFailureDialogWithLabel:@"失败回退 → 关闭阵营不平衡弹窗"];
       return;
     default:
+      // 未识别界面可能是 ESC 弹出的菜单，或客户端正在切场景；补一次 ESC 把菜单关掉。
+      if (screen == FlowScreenUnknown && self.backoutUnknownEscs < 2) {
+        self.backoutUnknownEscs++;
+        [self emitStatus:@"失败回退：界面未识别 → 按 ESC 关闭可能弹出的菜单"];
+        [self postKeyCode:KeyCodeEscape];
+        self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:RandomBetween(2.8, 3.4)];
+        return;
+      }
       [self emitStatus:@"失败回退：等待界面切换…"];
       return;
   }
@@ -1039,6 +1055,21 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   // 关弹窗不消耗回退步数，否则弹窗要重试几次就没路可退了。
   if (screen != FlowScreenFailureDialog) {
     self.backoutRemaining = MAX(0, self.backoutRemaining - 1);
+  }
+  if (useEscape) {
+    if (self.backoutClickAttempts > MaxBackoutEsc) {
+      [self stopWithStatus:[NSString stringWithFormat:@"ESC 回退连续 %ld 次未生效（当前界面：%@），已停止",
+                                                      (long)MaxBackoutEsc, FlowScreenName(screen)]];
+      return;
+    }
+    [self emitStatus:[NSString stringWithFormat:@"%@（第 %ld/%ld 次）",
+                                                label,
+                                                (long)self.backoutClickAttempts,
+                                                (long)MaxBackoutEsc]];
+    [self postKeyCode:KeyCodeEscape];
+    // 客户端切换界面有时要几秒，间隔放长，避免同一屏连按多下多退了一层。
+    self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:RandomBetween(3.6, 4.4)];
+    return;
   }
   [self clickRedButtonInRegion:rect
                           label:[NSString stringWithFormat:@"%@（剩余 %ld 步）", label, (long)self.backoutRemaining]
