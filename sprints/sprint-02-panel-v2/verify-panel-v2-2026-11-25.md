@@ -1085,3 +1085,44 @@ classify: 13 passed, 0 failed, 0 skipped (total 13)
   - 全程干净但仍失败 → 修饰键假设不成立，转“点游戏画面内安全点夺焦点”。
 - `./Scripts/build.sh` → `built: build/WoWCreate.app`（0.2.31），回归 13/13 仍通过。
 - `skipped`：实机一轮验证（需用户在线）。
+
+## v0.2.32 — 去掉 40 次失败上限（2026-11-26 11:35）
+
+### 用户实测结论（v0.2.31）
+
+- 方案1 已能成功回退（用户 11:19 一轮：`第 36–39 次失败` 连续通过）。
+- 但 `失败 39 → 40` 时被 `MaxFailureCount` 直接停：`达到失败弹窗上限 40，已停止`，面板截图为证。
+
+### 证据：修饰键日志（v0.2.31 实跑）
+
+```
+11:12:12 paste mods before=0x20000000 after=0x20000000
+11:12:18 key 36 mods=0x20000000
+11:12:20 key 36 mods=0x0
+11:15:00 key 36 mods=0x20000000
+```
+
+- 全程没有出现 `0x100000`（⌘）残留；`0x20000000` 是会话状态位，不是修饰键。
+  所以“⌘ 泄漏”没有被日志证实，但 0.2.30 的显式抬起 + keys flags 清零之后方案1确实通了，
+  归因保持“待定”，不再当作已证实结论。
+
+### 改动
+
+- 删除 `MaxFailureCount` / `MaxActionCount` / `MaxCycleCount` / `MaxRunDuration` 四处硬停。
+- 新增 `kStallStopSeconds = 600`：`tick` 里 `lastProgressAt` 超过 10 分钟未刷新才停，
+  文案“界面连续 10 分钟没有任何变化，已停止（客户端可能卡住）”；`lastProgressAt` 在
+  `didEnterScreen`（识别到界面变化）与 `startWithProcessName:` 时刷新。
+- 面板说明改为“原地重提 20 次 → 回退重连 → 再来 20 次，循环到建号成功为止”。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app  (0.2.32)
+```
+
+### failed / skipped
+
+- `skipped`：实机验证“超过 40 次失败后仍继续”需用户跑长一轮。

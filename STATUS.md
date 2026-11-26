@@ -162,6 +162,10 @@
 - v0.2.31：加修饰键实测日志，验证 0.2.30 的假设是否成立。
   `paste mods before=0x… after=0x…`（粘贴前后 `CGEventSourceFlagsState`），
   `key <code> mods=0x…`（每次按键前）。`0x100000` 即 ⌘ 残留。
+- v0.2.32：**去掉总量上限**。原 `MaxFailureCount=40` / `MaxActionCount=400` / `MaxCycleCount=30` /
+  `MaxRunDuration=30min` 会在健康循环中途停下（用户实测第 40 次失败即停），与“循环到建号成功”冲突。
+  现在只有卡死检测：界面连续 10 分钟没有任何变化才停（`kStallStopSeconds=600`，
+  `lastProgressAt` 在每次识别到界面变化时刷新）；单状态内的尝试上限（提交 6 / 弹窗 6 / 回退 8 / 原地重提 20）保留。
 ## 未完成
 
 - 真实 WoW 端到端未跑（需要用户在线）。

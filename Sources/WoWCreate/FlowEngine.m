@@ -17,6 +17,7 @@
 @property (nonatomic, assign) FlowScreen lastScreen;
 @property (nonatomic, strong, nullable) NSDate *nextActionAt;
 @property (nonatomic, strong, nullable) NSDate *startedAt;
+@property (nonatomic, strong, nullable) NSDate *lastProgressAt;
 @property (nonatomic, strong, nullable) NSDate *focusGraceUntil;
 @property (nonatomic, assign) BOOL focusAcquired;
 @property (nonatomic, strong, nullable) id focusObserver;
@@ -70,10 +71,9 @@
 @property (nonatomic, assign) NSInteger backoutUnknownEscs;
 @end
 
-static const NSInteger MaxActionCount = 400;
-static const NSInteger MaxFailureCount = 40;
-static const NSInteger MaxCycleCount = 30;
-static const NSTimeInterval MaxRunDuration = 1800.0;
+// 只做“卡死”检测：界面连续这么久没有任何变化才停，不用总次数/总时长上限，
+// 否则健康的重试循环会被中途掐断（用户要的是循环到建号成功为止）。
+static const NSTimeInterval kStallStopSeconds = 600.0;
 static const CGKeyCode KeyCodeReturn = 36;
 static const CGKeyCode KeyCodeEscape = 53;
 static const CGKeyCode KeyCodeTab = 48;
@@ -259,6 +259,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.lastScreen = FlowScreenUnknown;
   self.nextActionAt = nil;
   self.startedAt = [NSDate date];
+  self.lastProgressAt = [NSDate date];
   self.focusGraceUntil = [NSDate dateWithTimeIntervalSinceNow:3.0];
   self.focusAcquired = NO;
   self.creationStep = 0;
@@ -330,8 +331,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
 - (void)tick {
   if (!self.isRunning) return;
-  if (self.startedAt && -self.startedAt.timeIntervalSinceNow >= MaxRunDuration) {
-    [self stopWithStatus:[NSString stringWithFormat:@"达到最长运行时间 %.0f 分钟，已停止", MaxRunDuration / 60.0]];
+  if (self.lastProgressAt && -self.lastProgressAt.timeIntervalSinceNow >= kStallStopSeconds) {
+    [self stopWithStatus:[NSString stringWithFormat:@"界面连续 %.0f 分钟没有任何变化，已停止（客户端可能卡住）",
+                                                  kStallStopSeconds / 60.0]];
     return;
   }
   if (self.typing) return;
@@ -399,6 +401,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   FlowScreen previous = self.lastScreen;
   if (screen != previous) {
     self.lastScreen = screen;
+    self.lastProgressAt = [NSDate date];
     [self didEnterScreen:screen from:previous];
     if (!self.isRunning) return;
   }
@@ -493,9 +496,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.backoutNotBefore = nil;
       self.backoutLastScreen = FlowScreenUnknown;
       self.cycleCount++;
-      if (self.cycleCount > MaxCycleCount) {
-        [self stopWithStatus:[NSString stringWithFormat:@"达到轮次上限 %ld，已停止", (long)MaxCycleCount]];
-      }
       break;
     case FlowScreenRuleSet:
       self.rulePvPClicked = NO;
@@ -985,10 +985,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.lastSubmitAt = self.submittedAt;
       self.submittedAt = nil;
       self.failureCount++;
-      if (self.failureCount >= MaxFailureCount) {
-        [self stopWithStatus:[NSString stringWithFormat:@"达到失败弹窗上限 %ld，已停止", (long)MaxFailureCount]];
-        return;
-      }
       self.pendingBackout = YES;
     }
   }
@@ -1226,10 +1222,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     return;
   }
   self.actionCount++;
-  if (self.actionCount > MaxActionCount) {
-    [self stopWithStatus:[NSString stringWithFormat:@"达到操作上限 %ld，已停止", (long)MaxActionCount]];
-    return;
-  }
   [self emitStatus:label];
   CGPoint global = [self globalPointForNormalized:normalized];
   [self postMouseAtPoint:global jitter:(precision ? 2.0 : 5.0)];
@@ -1255,10 +1247,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     return;
   }
   self.actionCount++;
-  if (self.actionCount > MaxActionCount) {
-    [self stopWithStatus:[NSString stringWithFormat:@"达到操作上限 %ld，已停止", (long)MaxActionCount]];
-    return;
-  }
   [self emitStatus:label];
   WindowSnapshot *snapshot = [self.capture snapshotForTargetAlias:self.processName];
   CGPoint normalized = snapshot ? [self.capture largestRedBlobCenterInRect:region image:snapshot.image] : CGPointZero;
