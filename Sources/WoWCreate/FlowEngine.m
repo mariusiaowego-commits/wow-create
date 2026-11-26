@@ -1109,37 +1109,80 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   [self pauseIfSingleStep];
 }
 
-// 连点没反应时逐级加码，但每级都保持“按住 120ms”，只改接近方式；每级只发一次点击，回退计数不会错乱：
-// 0 标准 → 1 加长悬停 → 2 先移开再移回（逼出新的 mouse-enter）→ 3 换点位 → 4 双击。
+// 实测：命名界面的“后退”在合成微动后点不动，手动大幅甩一次鼠标后下一次合成点击立刻生效 ——
+// 按钮要靠一次真实量级的位移来刷新 hover/armed 状态。所以每档点击前都先做一次大范围扫入，
+// 档位只改扫动半径与落点；每档仍只发一次点击，回退计数不会错乱。
+// 0 扫入 260–420px → 1 扫入 420–650px → 2 甩到窗口外 650–900px 再扫回 →
+// 3 先 warp 到远处（WindowServer 级真实跳位）再扫入 → 4 warp + 换点位 + 双击。
+- (void)sweepInToward:(CGPoint)point
+            radiusLow:(double)low
+           radiusHigh:(double)high
+            warpFirst:(BOOL)warpFirst {
+  CGRect rect = CGRectIsEmpty(self.contentRect) ? self.windowBounds : self.contentRect;
+  CGRect safe = CGRectInset(rect, 36.0, 36.0);
+  CGPoint far = CGPointZero;
+  BOOL found = NO;
+  if (safe.size.width > 120.0 && safe.size.height > 120.0) {
+    for (int i = 0; i < 10; i++) {
+      double angle = RandomBetween(0.0, 2.0 * M_PI);
+      double radius = RandomBetween(low, high);
+      CGPoint candidate = CGPointMake(point.x + cos(angle) * radius, point.y + sin(angle) * radius);
+      if (CGRectContainsPoint(safe, candidate)) {
+        far = candidate;
+        found = YES;
+        break;
+      }
+    }
+    if (!found) {
+      // 圆环落不进内容区，就退到离落点最远的那条边。
+      CGFloat dx = (point.x < CGRectGetMidX(safe)) ? CGRectGetMaxX(safe) - point.x : CGRectGetMinX(safe) - point.x;
+      CGFloat dy = (point.y < CGRectGetMidY(safe)) ? CGRectGetMaxY(safe) - point.y : CGRectGetMinY(safe) - point.y;
+      far = CGPointMake(point.x + dx * 0.92, point.y + dy * 0.92);
+    }
+  } else {
+    far = CGPointMake(point.x - 260.0, point.y - 160.0);
+  }
+  WriteDiag(@"sweep far=%.0f,%.0f target=%.0f,%.0f",
+            far.x, far.y, point.x, point.y);
+  if (warpFirst) {
+    // CGWarpMouseCursorPosition 直接把系统光标搬到远处，绕过事件队列，最接近“用户甩了一下鼠标”。
+    CGWarpMouseCursorPosition(far);
+    usleep((useconds_t)(RandomBetween(120, 200) * 1000));
+  }
+  [self moveMouseTo:far delayLow:16 delayHigh:30];
+  usleep((useconds_t)(RandomBetween(120, 240) * 1000));
+  [self moveMouseTo:point delayLow:12 delayHigh:24];
+  usleep((useconds_t)(RandomBetween(180, 320) * 1000));
+  // 落到按钮后再补两下小幅修正，制造新的 mouse-move。
+  CGPoint nudge = CGPointMake(point.x + RandomBetween(-6.0, 6.0),
+                              point.y + RandomBetween(-5.0, 5.0));
+  [self moveMouseTo:nudge delayLow:14 delayHigh:26];
+  usleep((useconds_t)(RandomBetween(70, 150) * 1000));
+  [self moveMouseTo:point delayLow:14 delayHigh:26];
+  usleep((useconds_t)(RandomBetween(120, 240) * 1000));
+}
+
 - (void)postFirmClickAtPoint:(CGPoint)point attempt:(NSInteger)attempt {
   NSInteger level = attempt > 0 ? (attempt - 1) % 5 : 0;
   CGPoint target = point;
   const useconds_t hold = kClickHoldMicros;
   switch (level) {
     case 0:
-      [self moveMouseTo:point delayLow:10 delayHigh:22];
-      usleep((useconds_t)(RandomBetween(200, 360) * 1000));
+      [self sweepInToward:point radiusLow:260 radiusHigh:420 warpFirst:NO];
       break;
     case 1:
-      [self moveMouseTo:point delayLow:8 delayHigh:18];
-      usleep((useconds_t)(RandomBetween(500, 800) * 1000));
+      [self sweepInToward:point radiusLow:420 radiusHigh:650 warpFirst:NO];
       break;
-    case 2: {
-      CGPoint away = RandomPointNear(point, RandomBetween(30, 55));
-      [self moveMouseTo:away delayLow:8 delayHigh:18];
-      usleep((useconds_t)(RandomBetween(140, 260) * 1000));
-      [self moveMouseTo:point delayLow:6 delayHigh:14];
-      usleep((useconds_t)(RandomBetween(250, 420) * 1000));
+    case 2:
+      // 甩出窗口再扫回来：等价于用户把鼠标甩到画面外再回位。
+      [self sweepInToward:point radiusLow:650 radiusHigh:900 warpFirst:NO];
       break;
-    }
     case 3:
-      target = RandomPointNear(point, 6.0);
-      [self moveMouseTo:target delayLow:8 delayHigh:18];
-      usleep((useconds_t)(RandomBetween(220, 360) * 1000));
+      [self sweepInToward:point radiusLow:650 radiusHigh:900 warpFirst:YES];
       break;
     default:
-      [self moveMouseTo:point delayLow:8 delayHigh:18];
-      usleep((useconds_t)(RandomBetween(220, 360) * 1000));
+      target = RandomPointNear(point, 6.0);
+      [self sweepInToward:target radiusLow:420 radiusHigh:650 warpFirst:YES];
       break;
   }
   WriteDiag(@"click level=%ld point=%.1f,%.1f", (long)level, target.x, target.y);
@@ -1306,6 +1349,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   double nx = -dy / length;
   double ny = dx / length;
   int steps = (int)RandomBetween(7, 13);
+  CGPoint previous = start;
   for (int i = 1; i <= steps; i++) {
     double t = (double)i / steps;
     double eased = t * t * (3.0 - 2.0 * t);
@@ -1313,8 +1357,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     CGPoint step = CGPointMake(start.x + dx * eased + nx * offset,
                                start.y + dy * eased + ny * offset);
     CGEventRef move = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, step, kCGMouseButtonLeft);
+    // 补上每步真实位移量：游戏按 delta 判断“指针真的动了”，缺省的 0 会被当成静止。
+    CGEventSetIntegerValueField(move, kCGMouseEventDeltaX, (int64_t)lround(step.x - previous.x));
+    CGEventSetIntegerValueField(move, kCGMouseEventDeltaY, (int64_t)lround(step.y - previous.y));
     CGEventPost(kCGHIDEventTap, move);
     CFRelease(move);
+    previous = step;
     usleep((useconds_t)(RandomBetween(low, high) * 1000));
   }
 }

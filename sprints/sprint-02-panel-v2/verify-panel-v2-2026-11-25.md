@@ -646,3 +646,37 @@ classify: 13 passed, 0 failed, 0 skipped (total 13)
 - `failed`：无。
 - `skipped`：方案2 连做 20 次后转回退的真实端到端未跑（需用户实机，且要连续 20 次失败才触发）；
   本轮只做了代码路径复核与分类回归。
+
+## v0.2.19 — 回退点击改为“大范围扫入”（2026-11-26 09:10）
+
+### 现象与推断
+
+用户实测：回退按钮连点无效，但**手动大幅移动鼠标一次后，下一次自动点击立刻成功**。
+结论：按钮的 hover/armed 状态需要一次真实量级的位移才会刷新；v0.2.15 的“移开 30–55px 再移回”幅度不够，
+而且移动事件的 `kCGMouseEventDeltaX/Y` 一直是 0，引擎若按 delta 判“指针动了”会当作静止。
+
+### 改动
+
+- `FlowEngine.m:1117` 新增 `sweepInToward:radiusLow:radiusHigh:warpFirst:`：
+  从 260–900px 外沿多步扫入落点（每步 16–30ms），落点后补两下 2–6px 修正，全程约 0.8–1.4s。
+- `postFirmClickAtPoint:`（`:1165` 起）5 档改为：小扫入 → 420–650 → 甩到窗口外 650–900 →
+  `CGWarpMouseCursorPosition` 跳位后扫入 → warp + 换点位 + 双击；按住时长仍统一 120ms。
+- `moveMouseTo:`（`:1342` 起）每个移动事件补 `kCGMouseEventDeltaX/Y` = 该步真实位移。
+- 尝试过挂 HID 状态事件源，无法验证且与“点击本来就被接受”矛盾，已回退。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.19"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：扫入是否能满足游戏的真实位移判据，只能由用户在实机验证；本轮无法在无游戏的进程里复现
+  （Swift 测试进程 `AXIsProcessTrusted()=false`，任何源的合成移动都无效）。
