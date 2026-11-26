@@ -166,6 +166,12 @@
   `MaxRunDuration=30min` 会在健康循环中途停下（用户实测第 40 次失败即停），与“循环到建号成功”冲突。
   现在只有卡死检测：界面连续 10 分钟没有任何变化才停（`kStallStopSeconds=600`，
   `lastProgressAt` 在每次识别到界面变化时刷新）；单状态内的尝试上限（提交 6 / 弹窗 6 / 回退 8 / 原地重提 20）保留。
+- v0.2.33：**修闪退**。崩溃报告（12:18:24）显示 `EXC_BREAKPOINT / SIGTRAP`，
+  栈为 `islGetInputSourceListWithAdditions ← isValidateInputSourceRef ← TSMGetInputSourceProperty
+  ← SelectInputSource ← typeText:method:pid:`，触发线程是 `local.wowcreate.input`（后台队列）——
+  HIToolbox 的输入源 API 只能在主线程调用，后台线程直接断言崩溃。
+  修法：`RunOnMainThreadSync` 把 `CopyCurrentInputSourceID` / `SelectInputSource` 统一回主线程；
+  启动时在输入队列跑一次只读 TIS 自检并写日志 `tis selftest bg current=…`。
 ## 未完成
 
 - 真实 WoW 端到端未跑（需要用户在线）。

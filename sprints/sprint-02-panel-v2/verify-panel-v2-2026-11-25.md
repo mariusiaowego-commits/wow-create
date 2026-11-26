@@ -1126,3 +1126,51 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app  (0.2.32)
 ### failed / skipped
 
 - `skipped`：实机验证“超过 40 次失败后仍继续”需用户跑长一轮。
+
+## v0.2.33 — 修 12:18 闪退：输入源 API 只能在主线程（2026-11-26 12:25）
+
+### 崩溃报告
+
+- 报告：`~/Library/Logs/DiagnosticReports/WoWCreate-2026-11-26-121824.ips`，进程 0.2.32 (f03f3c1)。
+- `Exception Type: EXC_BREAKPOINT (SIGTRAP)`，`Termination Reason: Namespace SIGNAL, Code 5`。
+- `Triggered by Thread: 2, Dispatch Queue: local.wowcreate.input`。
+- 关键栈：
+  `HIToolbox islGetInputSourceListWithAdditions` → `isValidateInputSourceRef`
+  → `TSMGetInputSourceProperty` → `WoWCreate SelectInputSource + 96`
+  → `-[FlowEngine typeText:method:pid:] + 696`。
+- 判定：HIToolbox 输入源 API 内部 `dispatch_assert_queue` 要求主线程，我们在
+  `local.wowcreate.input` 后台队列上调用 `TISGetInputSourceProperty` → 断言崩。
+  触发点是「恢复原输入源」那一步：本机当前输入源是 `com.apple.inputmethod.SCIM.ITABC`
+  （中文输入法，非键位布局），切回它会走 `isValidateInputSourceRef` 校验路径。
+
+### 改动
+
+- `Sources/WoWCreate/FlowEngine.m` 新增 `RunOnMainThreadSync`；
+  `CopyCurrentInputSourceID` / `SelectInputSource` 整体搬回主线程执行。
+- 新增 `runInputSourceSelfTest`：启动时在输入队列上跑一次只读 TIS 调用，写
+  `tis selftest bg current=…`，用于回归验证“后台队列不再崩”。
+
+### 命令与输出
+
+```
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app   (0.2.33 / 106242e)
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+$ open build/WoWCreate.app && sleep 3
+$ awk '/===== MARK v0.2.33/{f=1} f' /tmp/wowcreate.log | rg 'tis selftest'
+12:22:31 tis selftest bg current=com.apple.inputmethod.SCIM.ITABC
+$ ls -t ~/Library/Logs/DiagnosticReports/WoWCreate* | head -1
+.../WoWCreate-2026-11-26-121824.ips      # 仍是修复前那次，无新崩溃
+```
+
+### 探针（未能复现断言，仅作旁证）
+
+- `/private/tmp/tisprobe/probe2..5.m`：CLI / GUI 上下文、主线程 / 后台线程、
+  选 US 键位 vs 选中文输入法，四种组合都未触发断言（断言与输入源缓存/服务端校验状态相关）。
+  结论：不能靠探针复现，只能靠崩溃报告定位；修复采用官方口径（主线程调用）。
+
+### failed / skipped
+
+- `skipped`：实机跑一轮命名流程，确认不再闪退（需用户在线）。
+- `failed`：无。
