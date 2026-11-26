@@ -1174,3 +1174,53 @@ $ ls -t ~/Library/Logs/DiagnosticReports/WoWCreate* | head -1
 
 - `skipped`：实机跑一轮命名流程，确认不再闪退（需用户在线）。
 - `failed`：无。
+
+## v0.2.34 — 成功判定 / 停止原因日志 / 日志轮转（2026-11-26 13:20）
+
+### 成功判定（用户口径：回到角色列表，新角色在右边第一位）
+
+- 触发条件不变：`submittedAt` 非空 + 未进入回退 + 识别到 `CharacterList` / `PvPList`
+  （`Sources/WoWCreate/FlowEngine.m:446`）。
+- 新增 `listImageContainsName:image:`：裁右侧面板（x 0.70–0.99、y 0.11–0.94）做
+  `VNRecognizeTextRequest`（fast / en-US + zh-Hans / 关闭语言纠正），
+  判据 = 归一化后「包含完整名字」或「最长公共子串 ≥ max(4, 70% 名字长度)」。
+- 命中 → `创建成功：角色列表出现 asktimemachine，已停止`；
+  未命中 → `疑似成功：已回到角色列表但没识别到 …，已停止`（仍停止，避免重复建号）。
+
+### 证据：离线 OCR 验证（/private/tmp/ocrprobe2）
+
+```
+$ /private/tmp/ocrprobe2
+== 真实空列表（应 found=0）==
+  ocr="pvp" target=asktimemachine lcs=0 need=10
+  found=0 err=-
+== 合成“列表里有名字”（应 found=1）==
+  ocr="asktimemachinpvp" target=asktimemachine lcs=13 need=10
+  found=1 err=-
+```
+
+- 空列表截图 `back-list.png` 只读出 "PvP"，不会误判成功。
+- 合成图证明 70% 容错能吃下 OCR 丢字符（`Asktimemachine` → `Asktimemachin`）。
+- 注意：Vision 在沙箱内报 `Failed to create CVPixelBuffer`，必须在沙箱外跑（app 本身不受影响）。
+
+### 停止原因与日志轮转
+
+- `stopWithStatus:` 写 `stop reason=…`（`FlowEngine.m:335`），以后能直接区分「人按的」与「自动停的」。
+- `WriteDiag` 超过 2MB 轮转 `/tmp/wowcreate.log.1`。
+
+### 资源实测
+
+```
+$ ps -o pid,%cpu,rss,time -p <pid>      # 空闲
+37846   0.0 100064   0:00.57
+$ /private/tmp/flowbench                 # 全 14 个区域 red+brightness 扫描，1660x1094
+classify per tick = 5.25 ms
+日志：12:58:00–12:59:24 共 5,227 字节 / 84 秒 ≈ 3.7 KB/min（≈1.8 MB / 8 小时）
+```
+
+- 像素分类 ≈5 ms/tick × 2.5 次/秒 ≈ 1.3% 单核；空闲 RSS ≈100 MB；每 tick 无落盘，只有日志追加。
+
+### failed / skipped
+
+- `skipped`：真实建号成功时的 OCR 命中率需一次成功事件确认（用户尚未成功过）。
+- `failed`：无。

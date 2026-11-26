@@ -172,6 +172,11 @@
   HIToolbox 的输入源 API 只能在主线程调用，后台线程直接断言崩溃。
   修法：`RunOnMainThreadSync` 把 `CopyCurrentInputSourceID` / `SelectInputSource` 统一回主线程；
   启动时在输入队列跑一次只读 TIS 自检并写日志 `tis selftest bg current=…`。
+- v0.2.34：①**成功判定落地**：提交后直接回到角色列表时，对右侧角色面板做一次 Vision OCR，
+  名字用「主名+副名」拼接并做 70% 最长公共子串容错（游戏字体实测会丢字符：
+  `Asktimemachine` → `Asktimemachin`）。命中 → `创建成功：角色列表出现 <name>`；
+  未命中 → `疑似成功：…没识别到 <name>`（仍停止，避免重复建号）。
+  ②停止原因写诊断日志：`stop reason=…`。③日志轮转：`/tmp/wowcreate.log` 超过 2MB 转存 `.1`。
 ## 未完成
 
 - 真实 WoW 端到端未跑（需要用户在线）。

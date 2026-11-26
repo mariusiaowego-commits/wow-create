@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <math.h>
+#import <Vision/Vision.h>
 
 @interface FlowEngine ()
 @property (atomic, assign, readwrite) BOOL isRunning;
@@ -96,6 +97,13 @@ static void WriteDiag(NSString *format, ...) {
   });
   NSString *path = @"/tmp/wowcreate.log";
   NSFileManager *manager = NSFileManager.defaultManager;
+  // 挂机一晚上日志会一直长：超过 2MB 就轮转一份 .1，避免无限增长。
+  NSDictionary *attributes = [manager attributesOfItemAtPath:path error:NULL];
+  if (attributes && [attributes[NSFileSize] unsignedLongLongValue] > 2 * 1024 * 1024) {
+    NSString *previous = @"/tmp/wowcreate.log.1";
+    [manager removeItemAtPath:previous error:NULL];
+    [manager moveItemAtPath:path toPath:previous error:NULL];
+  }
   if (![manager fileExistsAtPath:path]) {
     [manager createFileAtPath:path contents:nil attributes:nil];
   }
@@ -338,6 +346,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.timer = nil;
   self.isRunning = NO;
   self.typing = NO;
+  WriteDiag(@"stop reason=%@", status);
   [self emitStatus:status];
 }
 
@@ -445,7 +454,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
   if (self.submittedAt && !self.backoutActive &&
       (screen == FlowScreenCharacterList || screen == FlowScreenPvPList)) {
-    [self stopWithStatus:@"疑似创建成功：已回到角色列表，已停止"];
+    NSString *name = [self characterName];
+    if ([self listImageContainsName:name image:snapshot.image]) {
+      [self stopWithStatus:[NSString stringWithFormat:@"创建成功：角色列表出现 %@，已停止", name]];
+    } else {
+      [self stopWithStatus:[NSString stringWithFormat:@"疑似成功：已回到角色列表但没识别到 %@，已停止", name]];
+    }
     return;
   }
 
@@ -1398,6 +1412,82 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
 - (void)pauseIfSingleStep {
   if (self.singleStep && !self.dryRun) self.singleStepPaused = YES;
+}
+
+// 成功判定的目标名字：游戏里显示的是主名+副名拼在一起（ask + timemachine）。
+- (NSString *)characterName {
+  return [NSString stringWithFormat:@"%@%@",
+                                    [self sanitizedName:self.mainName fallback:@"ask"],
+                                    [self sanitizedName:self.secondaryName fallback:@"timemachine"]];
+}
+
+static NSString *NormalizedText(NSString *text) {
+  NSMutableString *out = [NSMutableString string];
+  for (NSUInteger i = 0; i < text.length; i++) {
+    unichar c = [text characterAtIndex:i];
+    if (c >= 'A' && c <= 'Z') c = (unichar)(c - 'A' + 'a');
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) [out appendFormat:@"%C", c];
+  }
+  return out;
+}
+
+// OCR 会把游戏字体读丢一两个字符（实测 "Asktimemachine" → "Asktimemachin"），
+// 所以用最长公共子串兜底：命中 ≥70% 名字长度就算找到。
+static NSUInteger LongestCommonSubstring(NSString *a, NSString *b) {
+  NSUInteger best = 0;
+  NSUInteger bLength = b.length;
+  if (a.length == 0 || bLength == 0) return 0;
+  NSUInteger *previous = calloc(bLength + 1, sizeof(NSUInteger));
+  NSUInteger *current = calloc(bLength + 1, sizeof(NSUInteger));
+  for (NSUInteger i = 1; i <= a.length; i++) {
+    for (NSUInteger j = 1; j <= bLength; j++) {
+      current[j] = ([a characterAtIndex:i - 1] == [b characterAtIndex:j - 1])
+                       ? previous[j - 1] + 1
+                       : 0;
+      if (current[j] > best) best = current[j];
+    }
+    NSUInteger *swap = previous;
+    previous = current;
+    current = swap;
+    memset(current, 0, (bLength + 1) * sizeof(NSUInteger));
+  }
+  free(previous);
+  free(current);
+  return best;
+}
+
+// 成功判定：角色列表右侧面板里 OCR 出目标名字。只在“提交后直接回到列表”时跑一次，
+// OCR 只作验证，识别不到时不改判定结果（仍然停止，但状态写明“疑似”）。
+- (BOOL)listImageContainsName:(NSString *)name image:(CGImageRef)image {
+  if (name.length == 0 || !image) return NO;
+  size_t width = CGImageGetWidth(image);
+  size_t height = CGImageGetHeight(image);
+  CGRect crop = CGRectMake(width * 0.70, height * 0.11, width * 0.29, height * 0.83);
+  CGImageRef panel = CGImageCreateWithImageInRect(image, crop);
+  if (!panel) return NO;
+
+  VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
+  request.recognitionLevel = VNRequestTextRecognitionLevelFast;
+  request.recognitionLanguages = @[@"en-US", @"zh-Hans"];
+  request.usesLanguageCorrection = NO;
+  VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:panel options:@{}];
+  NSError *error = nil;
+  BOOL found = NO;
+  if ([handler performRequests:@[request] error:&error]) {
+    NSMutableString *all = [NSMutableString string];
+    for (VNRecognizedTextObservation *observation in request.results) {
+      VNRecognizedText *candidate = [observation topCandidates:1].firstObject;
+      if (candidate.string) [all appendString:candidate.string];
+    }
+    NSString *target = NormalizedText(name);
+    NSString *seen = NormalizedText(all);
+    NSUInteger need = MAX((NSUInteger)4, (NSUInteger)ceil(target.length * 0.7));
+    found = [seen containsString:target] || LongestCommonSubstring(seen, target) >= need;
+  }
+  CFRelease(panel);
+  WriteDiag(@"success check name=%@ found=%d err=%@", name, (int)found,
+            error.localizedDescription ?: @"(none)");
+  return found;
 }
 
 - (NSString *)sanitizedName:(NSString *)input fallback:(NSString *)fallback {
