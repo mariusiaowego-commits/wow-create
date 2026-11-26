@@ -24,6 +24,7 @@
 @property (nonatomic, strong, nullable) NSDate *focusLostAt;
 @property (nonatomic, copy, nullable) NSString *focusLostApp;
 @property (nonatomic, assign) NSInteger focusRecoveries;
+@property (nonatomic, assign) NSInteger overlayKills;
 @property (nonatomic, assign) CGRect windowBounds;
 @property (nonatomic, assign) CGRect contentRect;
 @property (nonatomic, assign) NSInteger geometryTicks;
@@ -295,6 +296,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.focusLostApp = nil;
   self.focusGuardUntil = nil;
   self.focusRecoveries = 0;
+  self.overlayKills = 0;
   [self emitStatus:@"已启动，等待 WoW 窗口…"];
   [self emitFlow];
   self.timer = [NSTimer scheduledTimerWithTimeInterval:0.4
@@ -348,6 +350,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
 
   if (![self isTargetFrontmost]) {
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if ([front.bundleIdentifier isEqualToString:@"com.apple.GameOverlayUI"]) {
+      [self killGameOverlay:front];
+      return;
+    }
     if (self.panelOpen && [self isOwnAppFrontmost]) {
       [self emitStatus:@"控制面板已打开，已暂停输入（关闭面板后自动继续）"];
       return;
@@ -1469,6 +1476,12 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 - (void)handleApplicationActivation:(NSNotification *)notification {
   if (!self.isRunning) return;
   NSRunningApplication *application = notification.userInfo[NSWorkspaceApplicationKey];
+  // macOS 自带的游戏浮层会抢走游戏的焦点，导致游戏不再接管鼠标（系统箭头、点击/按键无效）。
+  // 实测 kill 之后 launchd 的 job 直接 exited，不会立刻自启。
+  if ([application.bundleIdentifier isEqualToString:@"com.apple.GameOverlayUI"]) {
+    [self killGameOverlay:application];
+    return;
+  }
   // 自己置前台会连带产生一串激活通知，这段窗口期内一律忽略。
   if (self.focusGuardUntil && self.focusGuardUntil.timeIntervalSinceNow > 0) return;
   if ([self applicationIsTarget:application]) {
@@ -1491,6 +1504,22 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   if (!application) return NO;
   if (application.processIdentifier == getpid()) return YES;
   return [application.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier];
+}
+
+- (void)killGameOverlay:(nullable NSRunningApplication *)overlay {
+  if (!overlay) return;
+  if (self.overlayKills >= 20) {
+    WriteDiag(@"overlay kill limit reached");
+    return;
+  }
+  self.overlayKills++;
+  WriteDiag(@"kill overlay pid=%d count=%ld", (int)overlay.processIdentifier, (long)self.overlayKills);
+  [overlay forceTerminate];
+  usleep((useconds_t)(RandomBetween(220, 320) * 1000));
+  self.focusLostAt = nil;
+  self.focusLostApp = nil;
+  [self ensureTargetFrontmostForce:YES];
+  [self emitStatus:@"系统游戏浮层抢焦点 → 已结束它并收回焦点"];
 }
 
 - (BOOL)isOwnAppFrontmost {

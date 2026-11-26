@@ -1006,3 +1006,42 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 
 - `failed`：v0.2.27 的“失焦立即停止”在正常流程里误触发。
 - `skipped`：抢回焦点是否足够让后续 ESC/点击生效需实机确认；`focus lost to <app>` 会直接给出抢焦点的 app 名。
+
+## v0.2.29 — 真凶是系统游戏浮层 GameOverlayUI（2026-11-26 11:05）
+
+### 证据
+
+- v0.2.28 实跑停止原因直接写出 app 名：`焦点被 GameOverlayUI 抢走且收不回`（10:54:44）。
+- `launchctl print gui/<uid>` 显示 `com.apple.GameOverlayUI`，程序路径
+  `/System/Library/CoreServices/GameOverlayUI.app`，`LSUIElement = true`。
+- 手动 `kill 25440` 后立即查询：`state = not running`、`job state = exited`，没有自动重启。
+- 现象闭环：浮层一变前台 → 游戏不再接管光标（系统箭头）→ 合成点击/ESC 全部无效；
+  真实鼠标移动会关闭浮层 → 下一发合成输入恢复正常。这正是用户反复描述的“动一下鼠标就能继续”。
+
+### 改动
+
+- `handleApplicationActivation:` 与 `tick`（`![isTargetFrontmost]` 分支）都判断
+  `bundleIdentifier == com.apple.GameOverlayUI`，命中就 `forceTerminate` + 置前台 WoW。
+- 新增 `killGameOverlay:`，每轮上限 20 次，日志 `kill overlay pid=… count=…`，
+  面板状态“系统游戏浮层抢焦点 → 已结束它并收回焦点”；`overlayKills` 随启动清零。
+
+### 命令与输出
+
+```
+$ launchctl print gui/$(id -u)/com.apple.GameOverlayUI | grep 'pid ='
+  pid = 25440
+$ kill 25440 && sleep 2 && launchctl print ... | grep 'job state'
+  job state = exited
+
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.29"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：浮层被结束后的下一发输入是否立即生效需实机确认；若浮层反复出现，日志里的 `kill overlay count=` 会给出频率。
