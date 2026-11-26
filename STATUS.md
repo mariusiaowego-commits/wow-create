@@ -141,6 +141,9 @@
   v0.2.25 的“置前台”可能把别的 app 推到最前，正好对应“光标变成系统箭头、游戏不再接管鼠标”。
   改为以窗口 pid 为准（`windowPid`，来自截图快照）；没有 pid 时才退回按名称/bundle 匹配。
   `targetApplication` 同样优先按 pid 取。
+- v0.2.27：置前台失败时加兜底——`targetHasTitleBar` 判断窗口有标题栏时，点一下标题栏
+  （窗口服务器保证点击会激活窗口），日志写 `focus titlebar click … frontmost=…`。
+  最小复现：旧逻辑对 Finder / WoWCreate 都返回 YES，新逻辑只认 pid。
 ## 未完成
 
 - 真实 WoW 端到端未跑（需要用户在线）。

@@ -1407,6 +1407,21 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   WriteDiag(@"focus target pid=%d windowPid=%d force=%d frontmost=%d",
             (int)application.processIdentifier, (int)self.windowPid, force ? 1 : 0,
             self.isTargetFrontmost ? 1 : 0);
+  // 兜底：AX/activate 被系统忽略时，点一下标题栏是唯一稳定的激活方式（窗口服务器保证生效）。
+  if (!self.isTargetFrontmost && [self targetHasTitleBar]) {
+    CGPoint bar = CGPointMake(CGRectGetMidX(self.contentRect),
+                              CGRectGetMinY(self.windowBounds) + 12.0);
+    [self postPlainClickAtPoint:bar holdMs:80 approachDistance:0.0];
+    usleep((useconds_t)(RandomBetween(220, 320) * 1000));
+    WriteDiag(@"focus titlebar click point=%.0f,%.0f frontmost=%d",
+              bar.x, bar.y, self.isTargetFrontmost ? 1 : 0);
+  }
+}
+
+- (BOOL)targetHasTitleBar {
+  if (CGRectIsEmpty(self.contentRect) || CGRectIsEmpty(self.windowBounds)) return NO;
+  return self.windowBounds.size.height - self.contentRect.size.height > 24.0 &&
+         self.contentRect.origin.y > self.windowBounds.origin.y;
 }
 
 - (BOOL)applicationIsTarget:(nullable NSRunningApplication *)application {

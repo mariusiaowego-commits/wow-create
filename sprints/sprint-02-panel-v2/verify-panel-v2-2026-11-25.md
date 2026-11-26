@@ -928,3 +928,37 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 
 - `failed`：v0.2.25 的“置前台”基于错误的身份判断，实测无效且可能反效果。
 - `skipped`：修好身份判断后，置前台是否能让 ESC/点击立即生效需实机确认。
+
+## v0.2.27 — 标题栏点击兜底（2026-11-26 10:45）
+
+### 最小复现（/private/tmp/matchbug.m）
+
+```
+Finder               old=YES  new=no
+WoWCreate            old=YES  new=no
+World of Warcraft    old=YES  new=YES
+```
+
+旧 `applicationIsTarget:` 把 `self.processName` 当候选，任何 app 都命中 → `frontmost` 恒为真。
+
+### 改动
+
+- `ensureTargetFrontmostForce:` 末尾：若激活后 `isTargetFrontmost` 仍为 false 且窗口有标题栏
+  （`targetHasTitleBar`：`windowBounds.height - contentRect.height > 24`），点一下标题栏中点，
+  等 220–320ms 再看结果；日志 `focus titlebar click point=… frontmost=…`。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.27"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：标题栏点击只在“AX 激活失败”时触发，需实机确认是否会走到这一步。
