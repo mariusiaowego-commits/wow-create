@@ -889,3 +889,42 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 
 - `failed`：无。
 - `skipped`：置前台是否让 ESC/点击立即生效需实机验证；3 秒是否足够也要看客户端当时的响应速度。
+
+## v0.2.26 — 修 “谁是 WoW” 的判断 bug（2026-11-26 10:40）
+
+### 根因
+
+`applicationIsTarget:` 把 `self.processName`（"World of Warcraft"）和候选名放在一起做 contains 匹配，
+等于**任何** app 都能匹配成功：
+
+```objc
+NSArray<NSString *> *candidates = @[app.localizedName, app.bundleIdentifier, self.processName];
+```
+
+后果：
+- `isTargetFrontmost` 恒为 YES → 诊断日志 `frontmost=1` 不可信（10:24–10:26 那批全是假值）。
+- v0.2.25 的 `targetApplication` 取 `runningApplications` 里第一个匹配项，实际可能不是 WoW；
+  置前台把它推到最前后，WoW 反而失去前台 → **光标变系统箭头、点击/按键全部不生效**。
+
+### 改动
+
+- `applicationIsTarget:`：有 `windowPid` 时只认 pid（来自截图快照，权威）；无 pid 才退回名称/bundle 匹配，
+  且不再包含 `self.processName`。
+- `targetApplication`：优先 `runningApplicationWithProcessIdentifier:self.windowPid`。
+- 诊断日志补 `windowPid=`，并新增 pid 缺失时的 `focus target missing`。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.26"
+```
+
+### failed / skipped
+
+- `failed`：v0.2.25 的“置前台”基于错误的身份判断，实测无效且可能反效果。
+- `skipped`：修好身份判断后，置前台是否能让 ESC/点击立即生效需实机确认。

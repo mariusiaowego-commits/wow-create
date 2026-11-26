@@ -1367,6 +1367,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 }
 
 - (nullable NSRunningApplication *)targetApplication {
+  if (self.windowPid > 0) {
+    NSRunningApplication *application =
+        [NSRunningApplication runningApplicationWithProcessIdentifier:self.windowPid];
+    if (application) return application;
+  }
   for (NSRunningApplication *application in NSWorkspace.sharedWorkspace.runningApplications) {
     if ([self applicationIsTarget:application]) return application;
   }
@@ -1378,7 +1383,10 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 - (void)ensureTargetFrontmostForce:(BOOL)force {
   if (!force && self.isTargetFrontmost) return;
   NSRunningApplication *application = [self targetApplication];
-  if (!application) return;
+  if (!application) {
+    WriteDiag(@"focus target missing windowPid=%d", (int)self.windowPid);
+    return;
+  }
   AXUIElementRef axApp = AXUIElementCreateApplication(application.processIdentifier);
   if (axApp) {
     AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute, kCFBooleanTrue);
@@ -1396,27 +1404,22 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
   [application activateWithOptions:NSApplicationActivateIgnoringOtherApps];
   usleep((useconds_t)(RandomBetween(200, 320) * 1000));
-  WriteDiag(@"focus target pid=%d force=%d frontmost=%d",
-            (int)application.processIdentifier, force ? 1 : 0,
+  WriteDiag(@"focus target pid=%d windowPid=%d force=%d frontmost=%d",
+            (int)application.processIdentifier, (int)self.windowPid, force ? 1 : 0,
             self.isTargetFrontmost ? 1 : 0);
 }
 
 - (BOOL)applicationIsTarget:(nullable NSRunningApplication *)application {
   if (!application) return NO;
-  NSArray<NSString *> *candidates = @[
-    application.localizedName ?: @"",
-    application.bundleIdentifier ?: @"",
-    self.processName ?: @""
-  ];
-  for (NSString *candidate in candidates) {
-    NSString *value = candidate.lowercaseString;
-    if ([value containsString:@"world of warcraft"] ||
-        [value containsString:@"魔兽世界"] ||
-        [value isEqualToString:@"wow"]) {
-      return YES;
-    }
-  }
-  return NO;
+  // 有窗口 pid 就只认 pid。此前把 self.processName 混进候选，任何前台 app 都会被判成 WoW，
+  // 导致 frontmost 恒为真、置前台可能推到别的 app 上。
+  if (self.windowPid > 0) return application.processIdentifier == self.windowPid;
+  NSString *name = (application.localizedName ?: @"").lowercaseString;
+  NSString *bundle = (application.bundleIdentifier ?: @"").lowercaseString;
+  return [name containsString:@"world of warcraft"] ||
+         [name containsString:@"魔兽世界"] ||
+         [bundle containsString:@"worldofwarcraft"] ||
+         [name isEqualToString:@"wow"];
 }
 
 - (void)handleApplicationActivation:(NSNotification *)notification {

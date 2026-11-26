@@ -136,6 +136,11 @@
   把 WoW 置前台并 raise，再 `activate`，等 200–320ms；提交、关弹窗、回退每次都先做这一步
   （回退从第 2 次起强制，即使 `frontmostApplication` 说已经是它）。
   日志写 `focus target pid=… force=… frontmost=…`。
+- v0.2.26：**修掉“谁是 WoW”的判断 bug**——`applicationIsTarget:` 的候选里混进了 `self.processName`
+  （值就是 “World of Warcraft”），导致**任何前台 app 都被判成 WoW**：`frontmost` 恒为 1，
+  v0.2.25 的“置前台”可能把别的 app 推到最前，正好对应“光标变成系统箭头、游戏不再接管鼠标”。
+  改为以窗口 pid 为准（`windowPid`，来自截图快照）；没有 pid 时才退回按名称/bundle 匹配。
+  `targetApplication` 同样优先按 pid 取。
 ## 未完成
 
 - 真实 WoW 端到端未跑（需要用户在线）。
