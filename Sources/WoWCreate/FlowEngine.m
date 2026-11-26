@@ -195,30 +195,50 @@ static const double kNameFieldChangeThreshold = 0.008;
 // 弹窗关掉后只留很短的空档让客户端收拾干净，不再等 40 秒。
 static const double kBackoutSettleSeconds = 3.0;
 
+// HIToolbox 的输入源 API 只能在主线程调用，后台线程会撞上 dispatch_assert_queue 直接崩
+// （崩溃报告：islGetInputSourceListWithAdditions ← SelectInputSource ← typeText:，SIGTRAP）。
+// 自动化输入跑在 local.wowcreate.input 队列上，这里统一回主线程执行。
+static void RunOnMainThreadSync(dispatch_block_t block) {
+  if ([NSThread isMainThread]) {
+    block();
+    return;
+  }
+  dispatch_sync(dispatch_get_main_queue(), block);
+}
+
 static NSString *CopyCurrentInputSourceID(void) {
-  TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
-  if (!source) return nil;
-  CFTypeRef value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
-  NSString *identifier = value ? [(__bridge NSString *)value copy] : nil;
-  CFRelease(source);
+  __block NSString *identifier = nil;
+  RunOnMainThreadSync(^{
+    TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+    if (!source) return;
+    CFTypeRef value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+    identifier = value ? [(__bridge NSString *)value copy] : nil;
+    CFRelease(source);
+  });
   return identifier;
 }
 
 // 把输入源切到指定 ID；previousID 回传切换前的 ID（无需切换时为 nil）。
 static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   if (previousID) *previousID = nil;
-  NSString *current = CopyCurrentInputSourceID();
-  if ([current isEqualToString:identifier]) return NO;
-  if (previousID) *previousID = current;
-  NSArray *sources = CFBridgingRelease(TISCreateInputSourceList(NULL, false));
-  for (id item in sources) {
-    TISInputSourceRef source = (__bridge TISInputSourceRef)item;
-    NSString *value = (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
-    if ([value isEqualToString:identifier]) {
-      return TISSelectInputSource(source) == noErr;
+  __block BOOL result = NO;
+  __block NSString *previous = nil;
+  RunOnMainThreadSync(^{
+    NSString *current = CopyCurrentInputSourceID();
+    if ([current isEqualToString:identifier]) return;
+    previous = current;
+    NSArray *sources = CFBridgingRelease(TISCreateInputSourceList(NULL, false));
+    for (id item in sources) {
+      TISInputSourceRef source = (__bridge TISInputSourceRef)item;
+      NSString *value = (__bridge NSString *)TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+      if ([value isEqualToString:identifier]) {
+        result = TISSelectInputSource(source) == noErr;
+        break;
+      }
     }
-  }
-  return NO;
+  });
+  if (previousID) *previousID = previous;
+  return result;
 }
 
 @implementation FlowEngine
@@ -1683,6 +1703,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
 - (void)emitStatus:(NSString *)status {
   if (self.onStateChange) self.onStateChange(self.isRunning, status);
+}
+
+// 输入源 API 只能在主线程调用，这里在输入队列上跑一次只读调用做自检：
+// 旧代码在这一步会撞上 HIToolbox 的 dispatch_assert_queue 直接闪退。
+- (void)runInputSourceSelfTest {
+  dispatch_async(self.inputQueue, ^{
+    WriteDiag(@"tis selftest bg current=%@", CopyCurrentInputSourceID() ?: @"(null)");
+  });
 }
 
 @end

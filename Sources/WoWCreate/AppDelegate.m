@@ -75,6 +75,7 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   if (modifiers == 0) modifiers = controlKey | optionKey | cmdKey | shiftKey;
 
   self.engine = [[FlowEngine alloc] init];
+  [self.engine runInputSourceSelfTest];
   __weak AppDelegate *weakSelf = self;
   self.engine.onStateChange = ^(BOOL running, NSString *status) {
     dispatch_async(dispatch_get_main_queue(), ^{
