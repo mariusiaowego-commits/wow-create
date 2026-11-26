@@ -749,3 +749,32 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 - `failed`：无。
 - `skipped`：角色创建屏的 ESC、以及 ESC 是否会把角色列表弹成游戏菜单，需实机确认；
   若 ESC 在角色列表表现不同，再单独映射那一屏的按键。
+
+## v0.2.22 — 回退等待 42s → 2s（2026-11-26 09:50）
+
+### 依据
+
+用户实跑确认：ESC 回退不受客户端创建锁影响，改用 ESC 后没必要等 40 秒。
+
+### 改动
+
+- `kCreationLockSeconds = 42` 改为 `kBackoutSettleSeconds = 2`（`FlowEngine.m:191`），
+  只留客户端关弹窗的最短间隔；面板提示改为“等 N 秒后按 ESC 回退”。
+- 回退总超时 100s → 60s（2s 等待 + 最多 6 次 ESC，每次 3.6–4.4s，仍有余量）。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.22"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：2 秒是否足够（客户端在服务器繁忙时可能还没关干净弹窗）需实机确认；
+  若偶发“第一次 ESC 没反应”，把等待调回 2.5–3 秒即可。

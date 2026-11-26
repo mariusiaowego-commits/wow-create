@@ -186,9 +186,9 @@ static const NSInteger MaxResubmits = 20;
 // 同一个界面连按 ESC 的上限：防止 ESC 没有绑定“返回”时无限空按。
 static const NSInteger MaxBackoutEsc = 6;
 static const double kNameFieldChangeThreshold = 0.008;
-// 实测（2026-11-26 08:52–09:02 日志）：建号失败后“后退”连续被吞，直到提交后 39–42 秒才生效；
-// 成功点与手势档位无关，只与提交后经过的时间相关 —— 客户端要等创建请求彻底结束才解锁 UI。
-static const double kCreationLockSeconds = 42.0;
+// 建号失败后鼠标点“后退”会被客户端创建锁吞掉约 40 秒；改用 ESC 后不受该锁影响，
+// 只要给客户端 2 秒把弹窗关干净即可。
+static const double kBackoutSettleSeconds = 2.0;
 
 static NSString *CopyCurrentInputSourceID(void) {
   TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
@@ -393,8 +393,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
 
   if (self.backoutActive) {
-    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 100.0) {
-      [self stopWithStatus:@"失败回退超时（100 秒未回到登录界面），已停止"];
+    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 60.0) {
+      [self stopWithStatus:@"失败回退超时（60 秒未回到登录界面），已停止"];
       return;
     }
     [self handleBackoutForScreen:screen];
@@ -444,7 +444,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.backoutClickAttempts = 0;
       self.backoutStartedAt = [NSDate date];
       // 创建请求结束前 UI 是锁的，提前点只会被吞，白耗掉手势档位。
-      self.backoutNotBefore = [(self.lastSubmitAt ?: [NSDate date]) dateByAddingTimeInterval:kCreationLockSeconds];
+      self.backoutNotBefore = [(self.lastSubmitAt ?: [NSDate date]) dateByAddingTimeInterval:kBackoutSettleSeconds];
       self.backoutWaitLoggedAt = nil;
       self.backoutLastScreen = screen;
       self.backoutLastClickAt = [NSDate date];
@@ -1034,7 +1034,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   if (self.backoutNotBefore && self.backoutNotBefore.timeIntervalSinceNow > 0) {
     if (!self.backoutWaitLoggedAt || -self.backoutWaitLoggedAt.timeIntervalSinceNow > 4.0) {
       self.backoutWaitLoggedAt = [NSDate date];
-      [self emitStatus:[NSString stringWithFormat:@"创建请求未结束，%.0f 秒后再点“后退”",
+      [self emitStatus:[NSString stringWithFormat:@"等 %.0f 秒后按 ESC 回退",
                                   ceil(self.backoutNotBefore.timeIntervalSinceNow)]];
     }
     return;
