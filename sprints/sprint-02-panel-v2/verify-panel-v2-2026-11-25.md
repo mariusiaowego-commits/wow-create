@@ -680,3 +680,39 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 - `failed`：无。
 - `skipped`：扫入是否能满足游戏的真实位移判据，只能由用户在实机验证；本轮无法在无游戏的进程里复现
   （Swift 测试进程 `AXIsProcessTrusted()=false`，任何源的合成移动都无效）。
+
+## v0.2.20 — 回退前等待创建锁定（2026-11-26 09:20）
+
+### 证据（/tmp/wowcreate.log，v0.2.19 实跑）
+
+- 09:01 循环：提交 09:01:01 → 首次点后退 09:01:19 → 成功 09:01:40（提交后 39s）。
+- 08:53 循环：提交 ~08:53:33 → 首次点后退 08:53:50 → 成功 08:54:15（提交后 ~42s）。
+- 08:51 循环：提交 08:51:31 → 首次点后退 08:51:46 → 成功 08:52:48（提交后 77s）。
+- 08:51 循环 level 0/1/2/3/4 各跑 3 轮全失败；09:01 循环 level 1 在 09:01:22 失败、09:01:40 成功
+  → 同一档位成败不同，手势不是变量。
+- 与“鼠标大幅移动才生效”的观察合并看：前 42 秒是客户端锁，之后偶尔还要靠位移刷新 hover。
+
+### 改动
+
+- `FlowEngine.m:187` 新增 `kCreationLockSeconds = 42`。
+- `FlowEngine.m:441` 回退开始时 `backoutNotBefore = lastSubmitAt + 42s`；`lastSubmitAt` 在
+  `handleFailureDialog` 清空 `submittedAt` 前记录。
+- `FlowEngine.m:1019` 等待期内不发点击，每 4 秒更新一次“创建请求未结束，N 秒后再点后退”。
+- 回退总超时 75s → 100s；到登录界面或重新开始时清空等待状态。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.20"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：42 秒常量取自 3 次实测（39/42/77s），第 3 例超出常量，说明锁定窗口不是严格固定；
+  实机需确认“等到 42s 后第一次点击是否直接成功”。

@@ -59,6 +59,9 @@
 @property (nonatomic, strong, nullable) NSDate *backoutStartedAt;
 @property (nonatomic, assign) FlowScreen backoutLastScreen;
 @property (nonatomic, strong, nullable) NSDate *backoutLastClickAt;
+@property (nonatomic, strong, nullable) NSDate *backoutNotBefore;
+@property (nonatomic, strong, nullable) NSDate *backoutWaitLoggedAt;
+@property (nonatomic, strong, nullable) NSDate *lastSubmitAt;
 @end
 
 static const NSInteger MaxActionCount = 400;
@@ -179,6 +182,9 @@ static const useconds_t kClickHoldMicros = 120 * 1000;
 // 方案2 原地重提最多连做 20 次，之后转方案1 回退重连，再继续下一批 20 次。
 static const NSInteger MaxResubmits = 20;
 static const double kNameFieldChangeThreshold = 0.008;
+// 实测（2026-11-26 08:52–09:02 日志）：建号失败后“后退”连续被吞，直到提交后 39–42 秒才生效；
+// 成功点与手势档位无关，只与提交后经过的时间相关 —— 客户端要等创建请求彻底结束才解锁 UI。
+static const double kCreationLockSeconds = 42.0;
 
 static NSString *CopyCurrentInputSourceID(void) {
   TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
@@ -273,6 +279,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.backoutStartedAt = nil;
   self.backoutLastScreen = FlowScreenUnknown;
   self.backoutLastClickAt = nil;
+  self.backoutNotBefore = nil;
+  self.backoutWaitLoggedAt = nil;
+  self.lastSubmitAt = nil;
   [self emitStatus:@"已启动，等待 WoW 窗口…"];
   [self emitFlow];
   self.timer = [NSTimer scheduledTimerWithTimeInterval:0.4
@@ -379,8 +388,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
 
   if (self.backoutActive) {
-    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 75.0) {
-      [self stopWithStatus:@"失败回退超时（75 秒未回到登录界面），已停止"];
+    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 100.0) {
+      [self stopWithStatus:@"失败回退超时（100 秒未回到登录界面），已停止"];
       return;
     }
     [self handleBackoutForScreen:screen];
@@ -428,6 +437,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.backoutRemaining = 3;
       self.backoutClickAttempts = 0;
       self.backoutStartedAt = [NSDate date];
+      // 创建请求结束前 UI 是锁的，提前点只会被吞，白耗掉手势档位。
+      self.backoutNotBefore = [(self.lastSubmitAt ?: [NSDate date]) dateByAddingTimeInterval:kCreationLockSeconds];
+      self.backoutWaitLoggedAt = nil;
       self.backoutLastScreen = screen;
       self.backoutLastClickAt = [NSDate date];
     }
@@ -438,6 +450,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.resubmitCount = 0;
       self.backoutActive = NO;
       self.backoutRemaining = 0;
+      self.backoutNotBefore = nil;
       self.backoutLastScreen = FlowScreenUnknown;
       self.cycleCount++;
       if (self.cycleCount > MaxCycleCount) {
@@ -908,6 +921,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   if (!self.dialogHandled) {
     self.dialogHandled = YES;
     if (self.submittedAt) {
+      self.lastSubmitAt = self.submittedAt;
       self.submittedAt = nil;
       self.failureCount++;
       if (self.failureCount >= MaxFailureCount) {
@@ -969,6 +983,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   if (screen == FlowScreenLogin) {
     self.backoutActive = NO;
     self.backoutRemaining = 0;
+    self.backoutNotBefore = nil;
     self.backoutLastScreen = FlowScreenUnknown;
     [self emitStatus:@"已回退到登录界面，准备下一轮"];
     return;
@@ -998,6 +1013,15 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     default:
       [self emitStatus:@"失败回退：等待界面切换…"];
       return;
+  }
+
+  if (self.backoutNotBefore && self.backoutNotBefore.timeIntervalSinceNow > 0) {
+    if (!self.backoutWaitLoggedAt || -self.backoutWaitLoggedAt.timeIntervalSinceNow > 4.0) {
+      self.backoutWaitLoggedAt = [NSDate date];
+      [self emitStatus:[NSString stringWithFormat:@"创建请求未结束，%.0f 秒后再点“后退”",
+                                  ceil(self.backoutNotBefore.timeIntervalSinceNow)]];
+    }
+    return;
   }
 
   if (screen == self.backoutLastScreen && self.backoutLastClickAt &&
