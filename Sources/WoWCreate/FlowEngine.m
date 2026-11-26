@@ -187,9 +187,8 @@ static const NSInteger MaxResubmits = 20;
 // 同一个界面的回退尝试上限：每种手法试一次，防止无限空按。
 static const NSInteger MaxBackoutTries = 8;
 static const double kNameFieldChangeThreshold = 0.008;
-// 建号失败后客户端要等创建请求彻底结束才解锁 UI，这期间鼠标点“后退”和 ESC 都会被吞。
-// 实测（2026-11-26 09:43 录屏）：提交后 5–26 秒内的 6 次 ESC 全部无效；39–42 秒后才生效。
-static const double kCreationLockSeconds = 42.0;
+// 弹窗关掉后只留很短的空档让客户端收拾干净，不再等 40 秒。
+static const double kBackoutSettleSeconds = 3.0;
 
 static NSString *CopyCurrentInputSourceID(void) {
   TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
@@ -445,7 +444,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.backoutClickAttempts = 0;
       self.backoutStartedAt = [NSDate date];
       // 创建请求结束前 UI 是锁的，提前点只会被吞，白耗掉手势档位。
-      self.backoutNotBefore = [(self.lastSubmitAt ?: [NSDate date]) dateByAddingTimeInterval:kCreationLockSeconds];
+      self.backoutNotBefore = [(self.lastSubmitAt ?: [NSDate date]) dateByAddingTimeInterval:kBackoutSettleSeconds];
       self.backoutWaitLoggedAt = nil;
       self.backoutLastScreen = screen;
       self.backoutLastClickAt = [NSDate date];
@@ -728,6 +727,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     [self emitStatus:[NSString stringWithFormat:@"命名界面 → 按 Enter 提交（第 %ld/%ld 次尝试）",
                                                 (long)attempt, (long)MaxSubmitAttempts]];
     if (!self.dryRun) {
+      [self ensureTargetFrontmostForce:NO];
       usleep((useconds_t)(RandomBetween(120, 240) * 1000));
       [self postKeyCode:KeyCodeReturn];
     }
@@ -968,6 +968,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       return;
     }
     [self emitStatus:[NSString stringWithFormat:@"%@ → 按 Enter", text]];
+    [self ensureTargetFrontmostForce:NO];
     usleep((useconds_t)(RandomBetween(140, 260) * 1000));
     [self postKeyCode:KeyCodeReturn];
     self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:1.6];
@@ -1073,6 +1074,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   WriteDiag(@"backout tech=%ld name=%@ attempt=%ld screen=%@ frontmost=%d",
             (long)tech, techName, (long)self.backoutClickAttempts,
             FlowScreenName(screen), self.isTargetFrontmost ? 1 : 0);
+  // 第一次用轻量检查，之后强制置前台：用户实测焦点不在游戏上时点击/按键都不生效。
+  [self ensureTargetFrontmostForce:(self.backoutClickAttempts > 1)];
   [self performBackoutTechnique:tech screen:screen region:rect];
   // 客户端切换界面有时要几秒，间隔放长，避免同一屏连发多下多退了一层。
   self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:RandomBetween(3.6, 4.4)];
@@ -1361,6 +1364,41 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 - (BOOL)isTargetFrontmost {
   NSRunningApplication *frontmost = NSWorkspace.sharedWorkspace.frontmostApplication;
   return [self applicationIsTarget:frontmost];
+}
+
+- (nullable NSRunningApplication *)targetApplication {
+  for (NSRunningApplication *application in NSWorkspace.sharedWorkspace.runningApplications) {
+    if ([self applicationIsTarget:application]) return application;
+  }
+  return nil;
+}
+
+// 合成键盘事件只发给前台应用的 key window：窗口没 key 时 ESC / Enter 会被静默丢弃。
+// 用户实测“焦点在游戏上才点得动”，所以每个动作前先置前台并 raise 游戏窗口。
+- (void)ensureTargetFrontmostForce:(BOOL)force {
+  if (!force && self.isTargetFrontmost) return;
+  NSRunningApplication *application = [self targetApplication];
+  if (!application) return;
+  AXUIElementRef axApp = AXUIElementCreateApplication(application.processIdentifier);
+  if (axApp) {
+    AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute, kCFBooleanTrue);
+    CFTypeRef windows = NULL;
+    if (AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute, &windows) == kAXErrorSuccess && windows) {
+      CFArrayRef list = (CFArrayRef)windows;
+      if (CFArrayGetCount(list) > 0) {
+        AXUIElementRef window = (AXUIElementRef)CFArrayGetValueAtIndex(list, 0);
+        AXUIElementSetAttributeValue(window, kAXMainAttribute, kCFBooleanTrue);
+        AXUIElementPerformAction(window, kAXRaiseAction);
+      }
+      CFRelease(windows);
+    }
+    CFRelease(axApp);
+  }
+  [application activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+  usleep((useconds_t)(RandomBetween(200, 320) * 1000));
+  WriteDiag(@"focus target pid=%d force=%d frontmost=%d",
+            (int)application.processIdentifier, force ? 1 : 0,
+            self.isTargetFrontmost ? 1 : 0);
 }
 
 - (BOOL)applicationIsTarget:(nullable NSRunningApplication *)application {

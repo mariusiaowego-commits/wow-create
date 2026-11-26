@@ -858,3 +858,34 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 
 - `failed`：无。
 - `skipped`：哪种手法生效需实机跑一轮；结果看 `backout tech=` 与紧随其后的界面切换即可判定。
+
+## v0.2.25 — 回退等待 3 秒 + 动作前置聚焦（2026-11-26 10:25）
+
+### 依据
+
+用户判断：回退失败更可能是焦点不在 WoW 窗口上；并要求方案1/方案2 都不要再等 40 秒，2–3 秒即可。
+
+### 改动
+
+- `kBackoutSettleSeconds = 3`（`FlowEngine.m:191`）替换 42 秒等待。
+- 新增 `ensureTargetFrontmostForce:`（`FlowEngine.m:1378`）：
+  `kAXFrontmostAttribute` + `kAXMainAttribute` + `kAXRaiseAction` → `activateWithOptions:` → 等 200–320ms。
+- 调用点：`submitNameWithAttempt:`（Enter 提交前）、`closeFailureDialogWithLabel:`（Enter 关弹窗前）、
+  `handleBackoutForScreen:`（换手法前；第 2 次起强制置前台）。
+- 诊断日志新增 `focus target pid=… force=… frontmost=…`。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.25"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：置前台是否让 ESC/点击立即生效需实机验证；3 秒是否足够也要看客户端当时的响应速度。

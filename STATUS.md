@@ -130,6 +130,12 @@
   ①ESC 轻按 ②ESC 按住 250ms ③ESC 按住 800ms ④素点击 120ms（不带扫入，复刻 computer use 一次生效的点击）
   ⑤素点击 400ms ⑥Tab 后 ESC ⑦双 ESC ⑧小移 90px 后单击。每屏最多 8 次，列表/规则集从第 4 种起。
   面板状态与诊断日志都会写明本次用的是哪种手法（`backout tech=… name=…`）。
+- v0.2.25：按用户判断去掉 40 秒等待，回退前只停 **3 秒**（`kBackoutSettleSeconds`）。
+- v0.2.25：把“焦点”做成动作前置——新增 `ensureTargetFrontmostForce:`：先用
+  `AXUIElementSetAttributeValue(kAXFrontmost)` + 窗口 `kAXMainAttribute` + `kAXRaiseAction`
+  把 WoW 置前台并 raise，再 `activate`，等 200–320ms；提交、关弹窗、回退每次都先做这一步
+  （回退从第 2 次起强制，即使 `frontmostApplication` 说已经是它）。
+  日志写 `focus target pid=… force=… frontmost=…`。
 ## 未完成
 
 - 真实 WoW 端到端未跑（需要用户在线）。
