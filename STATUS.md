@@ -159,6 +159,9 @@
   还会把 `GameOverlayUI` 招出来）——与 v0.2.29 的日志（每次 kill overlay 都紧跟 ESC）吻合。
   处理：`pasteText:` 末尾调用新增的 `releaseStuckModifiers`（显式抬起 ⌘⌥⇧⌃ 四个键并清零 flags）；
   `postKeyCode:` 与 `postKeyCode:holdMs:` 对 down/up 都显式 `CGEventSetFlags(…, 0)`。
+- v0.2.31：加修饰键实测日志，验证 0.2.30 的假设是否成立。
+  `paste mods before=0x… after=0x…`（粘贴前后 `CGEventSourceFlagsState`），
+  `key <code> mods=0x…`（每次按键前）。`0x100000` 即 ⌘ 残留。
 ## 未完成
 
 - 真实 WoW 端到端未跑（需要用户在线）。

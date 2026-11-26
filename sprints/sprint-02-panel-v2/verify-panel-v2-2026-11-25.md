@@ -1074,3 +1074,14 @@ classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 - `skipped`：实机验证“ESC 后不再出现 `kill overlay`、回退一次成功”需用户在线跑一轮。
   若仍失败，按日志判断：`kill overlay` 是否还紧跟 ESC；不再出现则转“点游戏画面内安全点夺焦点”。
+
+## v0.2.31 — 把“⌘ 是否残留”变成可测数字（2026-11-26 11:25）
+
+- 改动：`pasteText:` 前后各取一次 `CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)`，
+  写 `paste mods before=0x… after=0x…`；`postKeyCode:` 每次按键前写 `key <code> mods=0x…`。
+- 判据：`0x100000` 是 ⌘、`0x20000` 是 ⇧、`0x80000` 是 ⌥、`0x40000` 是 ⌃。
+  - `after` 若含 0x100000 → 0.2.30 的释放没生效，问题在合成路径；
+  - `after` 干净但 ESC 前 `mods` 又变脏 → 是别处（例如输入法切回）重新按下修饰键；
+  - 全程干净但仍失败 → 修饰键假设不成立，转“点游戏画面内安全点夺焦点”。
+- `./Scripts/build.sh` → `built: build/WoWCreate.app`（0.2.31），回归 13/13 仍通过。
+- `skipped`：实机一轮验证（需用户在线）。

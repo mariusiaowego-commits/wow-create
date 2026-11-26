@@ -947,6 +947,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   [board clearContents];
   [board setString:text forType:NSPasteboardTypeString];
   usleep(90 * 1000);
+  CGEventFlags modsBefore = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
   CGEventRef down = CGEventCreateKeyboardEvent(NULL, 9, true);
   CGEventSetFlags(down, flags);
   CGEventRef up = CGEventCreateKeyboardEvent(NULL, 9, false);
@@ -958,6 +959,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   // 合成的 ⌘ 修饰键不会自己复位：不显式抬起，后续所有按键都会变成 ⌘+X
   // （实测表现为 ESC/Enter 失效，还会招出系统游戏浮层）。
   [self releaseStuckModifiers];
+  CGEventFlags modsAfter = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+  WriteDiag(@"paste mods before=0x%llx after=0x%llx",
+            (unsigned long long)modsBefore, (unsigned long long)modsAfter);
 }
 
 // 把可能残留的修饰键（⌘⌥⇧⌃）显式抬起，并把修饰状态清零。
@@ -1543,6 +1547,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 }
 
 - (void)postKeyCode:(CGKeyCode)keyCode {
+  WriteDiag(@"key %u mods=0x%llx", keyCode,
+            (unsigned long long)CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState));
   CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
   CGEventRef up = CGEventCreateKeyboardEvent(NULL, keyCode, false);
   CGEventSetFlags(down, 0);
