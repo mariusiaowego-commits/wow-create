@@ -184,11 +184,11 @@ static const useconds_t kClickHoldMicros = 120 * 1000;
 // 方案2 原地重提最多连做 20 次，之后转方案1 回退重连，再继续下一批 20 次。
 static const NSInteger MaxResubmits = 20;
 // 同一个界面连按 ESC 的上限：防止 ESC 没有绑定“返回”时无限空按。
-static const NSInteger MaxBackoutEsc = 6;
+static const NSInteger MaxBackoutEsc = 8;
 static const double kNameFieldChangeThreshold = 0.008;
-// 建号失败后鼠标点“后退”会被客户端创建锁吞掉约 40 秒；改用 ESC 后不受该锁影响，
-// 只要给客户端 2 秒把弹窗关干净即可。
-static const double kBackoutSettleSeconds = 2.0;
+// 建号失败后客户端要等创建请求彻底结束才解锁 UI，这期间鼠标点“后退”和 ESC 都会被吞。
+// 实测（2026-11-26 09:43 录屏）：提交后 5–26 秒内的 6 次 ESC 全部无效；39–42 秒后才生效。
+static const double kCreationLockSeconds = 42.0;
 
 static NSString *CopyCurrentInputSourceID(void) {
   TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
@@ -393,8 +393,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
 
   if (self.backoutActive) {
-    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 60.0) {
-      [self stopWithStatus:@"失败回退超时（60 秒未回到登录界面），已停止"];
+    if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 110.0) {
+      [self stopWithStatus:@"失败回退超时（110 秒未回到登录界面），已停止"];
       return;
     }
     [self handleBackoutForScreen:screen];
@@ -444,7 +444,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.backoutClickAttempts = 0;
       self.backoutStartedAt = [NSDate date];
       // 创建请求结束前 UI 是锁的，提前点只会被吞，白耗掉手势档位。
-      self.backoutNotBefore = [(self.lastSubmitAt ?: [NSDate date]) dateByAddingTimeInterval:kBackoutSettleSeconds];
+      self.backoutNotBefore = [(self.lastSubmitAt ?: [NSDate date]) dateByAddingTimeInterval:kCreationLockSeconds];
       self.backoutWaitLoggedAt = nil;
       self.backoutLastScreen = screen;
       self.backoutLastClickAt = [NSDate date];
@@ -1066,6 +1066,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
                                                 label,
                                                 (long)self.backoutClickAttempts,
                                                 (long)MaxBackoutEsc]];
+    WriteDiag(@"backout esc attempt=%ld screen=%@ frontmost=%d",
+              (long)self.backoutClickAttempts, FlowScreenName(screen),
+              self.isTargetFrontmost ? 1 : 0);
     [self postKeyCode:KeyCodeEscape];
     // 客户端切换界面有时要几秒，间隔放长，避免同一屏连按多下多退了一层。
     self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:RandomBetween(3.6, 4.4)];

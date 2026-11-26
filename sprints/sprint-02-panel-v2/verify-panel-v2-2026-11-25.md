@@ -778,3 +778,41 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 - `failed`：无。
 - `skipped`：2 秒是否足够（客户端在服务器繁忙时可能还没关干净弹窗）需实机确认；
   若偶发“第一次 ESC 没反应”，把等待调回 2.5–3 秒即可。
+
+## v0.2.23 — 2 秒等待被证伪，恢复 42 秒（2026-11-26 09:55）
+
+### 证据（录屏 2026-11-26 09.43.02 + /tmp/wowcreate.log）
+
+| 时间 | 事件 |
+|---|---|
+| 09:43:42 | 命名界面 → 按 Enter 提交 |
+| 09:43:43 | 阵营不平衡弹窗 → 按 Enter 关闭（第 1 次失败） |
+| 09:43:48 / 53 / 57 / 44:01 / 05 / 09 | 失败回退 → 按 ESC 返回（第 1–6 次），界面无变化 |
+| 09:44:13 | ESC 连续 6 次未生效，已停止 |
+
+- ESC 全部落在**提交后 5–26 秒**；而历史鼠标点击的成功点都在提交后 39–42 秒（08:53 / 09:01 两轮）。
+- 逐帧核对：09:43:43 那次弹窗是真的（画面外没有残留），不是误判；把 74s 画面按窗口内容区裁出来
+  跑分类探针，`redOk=0.000 brightName=19.5` → 仍判为「命名界面」，分类器排除嫌疑。
+- 结论：创建锁同时挡鼠标和 ESC，v0.2.22 的 2 秒等待不成立。
+
+### 改动
+
+- `FlowEngine.m:191` 恢复 `kCreationLockSeconds = 42`（替换 `kBackoutSettleSeconds = 2`）。
+- `FlowEngine.m:187` `MaxBackoutEsc` 6 → 8；回退超时 60s → 110s。
+- `FlowEngine.m:1069` ESC 每次写诊断日志（attempt / screen / frontmost），下一轮可直接核对。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.23"
+```
+
+### failed / skipped
+
+- `failed`：v0.2.22 的“2 秒即可回退”假设被实跑证伪。
+- `skipped`：42 秒后 ESC 是否一次成功仍需实机确认（本轮未在 >42s 的窗口里发过 ESC）。
