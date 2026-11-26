@@ -24,6 +24,7 @@ typedef NS_ENUM(NSInteger, FlowStrategy) {
 - (void)startWithProcessName:(NSString *)processName;
 - (void)stop;
 - (void)stepOnce;
+- (void)runInputSourceSelfTest;
 
 @property (atomic, readonly) BOOL isRunning;
 @property (nonatomic, readonly) NSInteger cycleCount;
