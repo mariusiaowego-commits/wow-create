@@ -20,6 +20,10 @@
 @property (nonatomic, strong, nullable) NSDate *focusGraceUntil;
 @property (nonatomic, assign) BOOL focusAcquired;
 @property (nonatomic, strong, nullable) id focusObserver;
+@property (nonatomic, strong, nullable) NSDate *focusGuardUntil;
+@property (nonatomic, strong, nullable) NSDate *focusLostAt;
+@property (nonatomic, copy, nullable) NSString *focusLostApp;
+@property (nonatomic, assign) NSInteger focusRecoveries;
 @property (nonatomic, assign) CGRect windowBounds;
 @property (nonatomic, assign) CGRect contentRect;
 @property (nonatomic, assign) NSInteger geometryTicks;
@@ -287,6 +291,10 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.backoutWaitLoggedAt = nil;
   self.lastSubmitAt = nil;
   self.backoutUnknownEscs = 0;
+  self.focusLostAt = nil;
+  self.focusLostApp = nil;
+  self.focusGuardUntil = nil;
+  self.focusRecoveries = 0;
   [self emitStatus:@"已启动，等待 WoW 窗口…"];
   [self emitFlow];
   self.timer = [NSTimer scheduledTimerWithTimeInterval:0.4
@@ -344,16 +352,35 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       [self emitStatus:@"控制面板已打开，已暂停输入（关闭面板后自动继续）"];
       return;
     }
-    if (!self.focusAcquired && self.focusGraceUntil.timeIntervalSinceNow > 0) {
-      [self emitStatus:@"等待切回 WoW（3 秒后仍未切回将停止）"];
-    } else if (self.stopWhenFocusLeaves) {
-      [self stopWithStatus:@"WoW 失去前台焦点，已停止"];
-    } else {
+    if (!self.stopWhenFocusLeaves) {
+      self.focusLostAt = nil;
       [self emitStatus:@"WoW 不在前台，已暂停输入"];
+      return;
     }
+    if (!self.focusLostAt) self.focusLostAt = [NSDate date];
+    if (-self.focusLostAt.timeIntervalSinceNow < 1.5) {
+      [self emitStatus:@"WoW 不在前台，稍后尝试抢回焦点"];
+      return;
+    }
+    // 失焦先尝试收回：这正是“前台自动化”该有的行为，收回失败或被反复抢走才停。
+    if (self.focusRecoveries < 5) {
+      [self ensureTargetFrontmostForce:YES];
+      if (self.isTargetFrontmost) {
+        self.focusRecoveries++;
+        self.focusLostAt = nil;
+        self.focusLostApp = nil;
+        WriteDiag(@"focus reclaimed count=%ld", (long)self.focusRecoveries);
+        [self emitStatus:@"已把焦点抢回 WoW"];
+        return;
+      }
+    }
+    [self stopWithStatus:[NSString stringWithFormat:@"焦点被 %@ 抢走且收不回，已停止",
+                            self.focusLostApp ?: @"其他应用"]];
     return;
   }
   self.focusAcquired = YES;
+  self.focusLostAt = nil;
+  self.focusLostApp = nil;
 
   if (self.singleStepPaused) {
     [self emitStatus:@"单步模式：等待“执行一步”"];
@@ -1387,6 +1414,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     WriteDiag(@"focus target missing windowPid=%d", (int)self.windowPid);
     return;
   }
+  // 置前台会连带触发激活通知，这段窗口期内不让“焦点切出”逻辑误判。
+  self.focusGuardUntil = [NSDate dateWithTimeIntervalSinceNow:1.5];
   AXUIElementRef axApp = AXUIElementCreateApplication(application.processIdentifier);
   if (axApp) {
     AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute, kCFBooleanTrue);
@@ -1440,19 +1469,27 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 - (void)handleApplicationActivation:(NSNotification *)notification {
   if (!self.isRunning) return;
   NSRunningApplication *application = notification.userInfo[NSWorkspaceApplicationKey];
+  // 自己置前台会连带产生一串激活通知，这段窗口期内一律忽略。
+  if (self.focusGuardUntil && self.focusGuardUntil.timeIntervalSinceNow > 0) return;
   if ([self applicationIsTarget:application]) {
     self.focusAcquired = YES;
+    self.focusLostAt = nil;
+    self.focusLostApp = nil;
     return;
   }
   if ([self isOwnApplication:application]) return;
   if (!self.stopWhenFocusLeaves) return;
   if (self.focusAcquired || self.focusGraceUntil.timeIntervalSinceNow <= 0) {
-    [self stopWithStatus:@"检测到焦点切出，已停止"];
+    // 不立刻停：先记下来，tick 里尝试把焦点抢回游戏，抢不回才停。
+    self.focusLostAt = [NSDate date];
+    self.focusLostApp = application.localizedName ?: application.bundleIdentifier ?: @"未知应用";
+    WriteDiag(@"focus lost to %@", self.focusLostApp);
   }
 }
 
 - (BOOL)isOwnApplication:(nullable NSRunningApplication *)application {
   if (!application) return NO;
+  if (application.processIdentifier == getpid()) return YES;
   return [application.bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier];
 }
 

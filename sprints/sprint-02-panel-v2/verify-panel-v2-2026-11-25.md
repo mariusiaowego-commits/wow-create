@@ -962,3 +962,47 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 
 - `failed`：无。
 - `skipped`：标题栏点击只在“AX 激活失败”时触发，需实机确认是否会走到这一步。
+
+## v0.2.28 — 失焦不再立刻停，先抢回焦点（2026-11-26 10:55）
+
+### 证据（录屏 2026-11-26 10.39.42，v0.2.27）
+
+```
+10:39:45 已启动，等待 WoW 窗口…
+10:39:48 主名：试 ⌘V 粘贴 → 10:39:49 已填入
+10:39:52 副名：试 ⌘V 粘贴 → 10:39:52 已填入
+10:39:55 命名界面 → 按 Enter 提交（第 1/6 次）
+10:39:57 阵营不平衡弹窗 → 关闭（第 1/6 次，第 1 次失败）→ 按 Enter
+10:40:02 失败回退 → 返回上一层（第 1/8 次 · ESC 轻按）
+10:40:02 检测到焦点切出，已停止
+```
+
+- 关机点：ESC 发出后同一秒被判“焦点切出”。身份判断修好后，这条路径第一次真正生效，
+  说明触发源很可能是我们自己置前台产生的激活通知（或面板所在 app 的激活）。
+
+### 改动
+
+- `handleApplicationActivation:`：`focusGuardUntil`（1.5s）内的激活通知一律忽略；
+  收到非目标 app 激活时不再立刻停，只记录 `focusLostAt` / `focusLostApp` 并写
+  `focus lost to <app>`。
+- `tick`：失焦后 1.5 秒尝试 `ensureTargetFrontmostForce:YES` 抢回，成功则继续（计数 ≤5 次），
+  失败才 `焦点被 <app> 抢走且收不回，已停止`。
+- `ensureTargetFrontmostForce:` 开头设 `focusGuardUntil = now + 1.5s`。
+- `isOwnApplication:` 增加 `pid == getpid()` 判断（bundle id 为空时也不会误判）。
+- “切出即停止”关闭时保持原行为：只暂停输入，不抢焦点。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.28"
+```
+
+### failed / skipped
+
+- `failed`：v0.2.27 的“失焦立即停止”在正常流程里误触发。
+- `skipped`：抢回焦点是否足够让后续 ESC/点击生效需实机确认；`focus lost to <app>` 会直接给出抢焦点的 app 名。
