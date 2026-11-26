@@ -374,7 +374,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
   if (self.backoutActive) {
     if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 75.0) {
-      [self stopWithStatus:@"失败回退超时（75 秒未回到登录界面），已停止"];
+      [self stopWithStatus:@"失败回退超时（75 秒未回到登录界面），已停止。"
+                            @"官方公告：短时间创建次数过多会限制创建，需重启游戏客户端才恢复"];
       return;
     }
     [self handleBackoutForScreen:screen];

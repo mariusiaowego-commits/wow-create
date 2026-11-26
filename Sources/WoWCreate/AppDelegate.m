@@ -250,8 +250,10 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   self.strategyPopUp.font = [NSFont systemFontOfSize:12];
   self.strategyPopUp.target = self;
   self.strategyPopUp.action = @selector(changeStrategy:);
+  // 没选过时默认方案2：全键盘操作，不依赖“后退”这类合成点击。
+  BOOL strategyChosen = [NSUserDefaults.standardUserDefaults objectForKey:@"wow.strategy"] != nil;
   NSInteger savedStrategy = [NSUserDefaults.standardUserDefaults integerForKey:@"wow.strategy"];
-  [self.strategyPopUp selectItemAtIndex:savedStrategy == FlowStrategyResubmit ? 1 : 0];
+  [self.strategyPopUp selectItemAtIndex:(strategyChosen && savedStrategy == FlowStrategyBackout) ? 0 : 1];
   [content addSubview:self.strategyPopUp];
 
   self.stepButton = [NSButton buttonWithTitle:@"执行一步" target:self action:@selector(stepOnce:)];
