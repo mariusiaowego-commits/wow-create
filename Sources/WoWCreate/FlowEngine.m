@@ -71,6 +71,7 @@ static const NSInteger MaxCycleCount = 30;
 static const NSTimeInterval MaxRunDuration = 1800.0;
 static const CGKeyCode KeyCodeReturn = 36;
 static const CGKeyCode KeyCodeEscape = 53;
+static const CGKeyCode KeyCodeTab = 48;
 
 static double RandomBetween(double low, double high) {
   return low + (high - low) * (double)arc4random_uniform(10001) / 10000.0;
@@ -183,8 +184,8 @@ static const NSInteger MaxDialogAttempts = 6;
 static const useconds_t kClickHoldMicros = 120 * 1000;
 // 方案2 原地重提最多连做 20 次，之后转方案1 回退重连，再继续下一批 20 次。
 static const NSInteger MaxResubmits = 20;
-// 同一个界面连按 ESC 的上限：防止 ESC 没有绑定“返回”时无限空按。
-static const NSInteger MaxBackoutEsc = 8;
+// 同一个界面的回退尝试上限：每种手法试一次，防止无限空按。
+static const NSInteger MaxBackoutTries = 8;
 static const double kNameFieldChangeThreshold = 0.008;
 // 建号失败后客户端要等创建请求彻底结束才解锁 UI，这期间鼠标点“后退”和 ESC 都会被吞。
 // 实测（2026-11-26 09:43 录屏）：提交后 5–26 秒内的 6 次 ESC 全部无效；39–42 秒后才生效。
@@ -997,13 +998,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
   CGRect rect = CGRectZero;
   NSString *label;
-  BOOL useEscape = NO;
   switch (screen) {
     case FlowScreenNaming:
     case FlowScreenCreation:
-      // 用户实测这里 ESC 就是“返回”，而且鼠标点会被客户端锁吞掉，直接走键盘。
-      label = @"失败回退 → 按 ESC 返回";
-      useEscape = YES;
+      rect = FlowRegionRect(FlowRegionBottomLeftSearch);
+      label = @"失败回退 → 返回上一层";
       break;
     case FlowScreenPvPList:
     case FlowScreenCharacterList:
@@ -1056,28 +1055,84 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   if (screen != FlowScreenFailureDialog) {
     self.backoutRemaining = MAX(0, self.backoutRemaining - 1);
   }
-  if (useEscape) {
-    if (self.backoutClickAttempts > MaxBackoutEsc) {
-      [self stopWithStatus:[NSString stringWithFormat:@"ESC 回退连续 %ld 次未生效（当前界面：%@），已停止",
-                                                      (long)MaxBackoutEsc, FlowScreenName(screen)]];
-      return;
-    }
-    [self emitStatus:[NSString stringWithFormat:@"%@（第 %ld/%ld 次）",
-                                                label,
-                                                (long)self.backoutClickAttempts,
-                                                (long)MaxBackoutEsc]];
-    WriteDiag(@"backout esc attempt=%ld screen=%@ frontmost=%d",
-              (long)self.backoutClickAttempts, FlowScreenName(screen),
-              self.isTargetFrontmost ? 1 : 0);
-    [self postKeyCode:KeyCodeEscape];
-    // 客户端切换界面有时要几秒，间隔放长，避免同一屏连按多下多退了一层。
-    self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:RandomBetween(3.6, 4.4)];
+  if (self.backoutClickAttempts > MaxBackoutTries) {
+    [self stopWithStatus:[NSString stringWithFormat:@"回退连续 %ld 次未生效（当前界面：%@），已停止",
+                                                    (long)MaxBackoutTries, FlowScreenName(screen)]];
     return;
   }
-  [self clickRedButtonInRegion:rect
-                          label:[NSString stringWithFormat:@"%@（剩余 %ld 步）", label, (long)self.backoutRemaining]
-                       cooldown:RandomBetween(1.3, 1.9)
-                        attempt:self.backoutClickAttempts];
+  // 创建类界面先试键盘（ESC），列表/规则集直接用点击（那里 ESC 不是返回绑定）。
+  BOOL creationLike = (screen == FlowScreenNaming || screen == FlowScreenCreation);
+  NSInteger base = creationLike ? 0 : 3;
+  NSInteger tech = base + (self.backoutClickAttempts - 1) % (MaxBackoutTries - base);
+  NSString *techName = [self backoutTechniqueName:tech];
+  [self emitStatus:[NSString stringWithFormat:@"%@（第 %ld/%ld 次 · %@）",
+                                              label,
+                                              (long)self.backoutClickAttempts,
+                                              (long)MaxBackoutTries,
+                                              techName]];
+  WriteDiag(@"backout tech=%ld name=%@ attempt=%ld screen=%@ frontmost=%d",
+            (long)tech, techName, (long)self.backoutClickAttempts,
+            FlowScreenName(screen), self.isTargetFrontmost ? 1 : 0);
+  [self performBackoutTechnique:tech screen:screen region:rect];
+  // 客户端切换界面有时要几秒，间隔放长，避免同一屏连发多下多退了一层。
+  self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:RandomBetween(3.6, 4.4)];
+}
+
+- (NSString *)backoutTechniqueName:(NSInteger)tech {
+  switch (tech) {
+    case 0: return @"ESC 轻按";
+    case 1: return @"ESC 按住 250ms";
+    case 2: return @"ESC 按住 800ms";
+    case 3: return @"素点击 120ms";
+    case 4: return @"素点击 400ms";
+    case 5: return @"Tab 后 ESC";
+    case 6: return @"双 ESC";
+    default: return @"小移后单击";
+  }
+}
+
+// 同一界面里逐次换手法：键盘失败就试按住更久、Tab 让焦点离开输入框、双 ESC；
+// 仍然失败就换回点击（不带扫入，复刻 computer use 那种一次就生效的点击）。
+- (void)performBackoutTechnique:(NSInteger)tech screen:(FlowScreen)screen region:(CGRect)region {
+  switch (tech) {
+    case 0:
+      [self postKeyCode:KeyCodeEscape holdMs:60];
+      return;
+    case 1:
+      [self postKeyCode:KeyCodeEscape holdMs:250];
+      return;
+    case 2:
+      [self postKeyCode:KeyCodeEscape holdMs:800];
+      return;
+    case 5:
+      [self postKeyCode:KeyCodeTab holdMs:60];
+      usleep((useconds_t)(RandomBetween(120, 200) * 1000));
+      [self postKeyCode:KeyCodeEscape holdMs:60];
+      return;
+    case 6:
+      [self postKeyCode:KeyCodeEscape holdMs:60];
+      usleep((useconds_t)(RandomBetween(100, 160) * 1000));
+      [self postKeyCode:KeyCodeEscape holdMs:60];
+      return;
+    default: {
+      CGPoint global = [self redButtonCenterInRegion:region];
+      if (CGPointEqualToPoint(global, CGPointZero)) {
+        global = [self globalPointForNormalized:CGPointMake(CGRectGetMidX(region), CGRectGetMidY(region))];
+      }
+      [self postPlainClickAtPoint:global
+                           holdMs:(tech == 4 ? 400 : 120)
+                 approachDistance:(tech == 7 ? 90.0 : 0.0)];
+      return;
+    }
+  }
+}
+
+- (CGPoint)redButtonCenterInRegion:(CGRect)region {
+  WindowSnapshot *snapshot = [self.capture snapshotForTargetAlias:self.processName];
+  if (!snapshot) return CGPointZero;
+  CGPoint normalized = [self.capture largestRedBlobCenterInRect:region image:snapshot.image];
+  if (normalized.x <= 0.0) return CGPointZero;
+  return [self globalPointForNormalized:normalized];
 }
 
 - (void)clickRegion:(FlowRegion)region label:(NSString *)label cooldown:(NSTimeInterval)cooldown {
@@ -1353,6 +1408,35 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
   CGEventRef up = CGEventCreateKeyboardEvent(NULL, keyCode, false);
   CGEventPost(kCGHIDEventTap, down);
+  CGEventPost(kCGHIDEventTap, up);
+  CFRelease(down);
+  CFRelease(up);
+}
+
+- (void)postKeyCode:(CGKeyCode)keyCode holdMs:(NSInteger)holdMs {
+  CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
+  CGEventPost(kCGHIDEventTap, down);
+  if (holdMs > 0) usleep((useconds_t)holdMs * 1000);
+  CGEventRef up = CGEventCreateKeyboardEvent(NULL, keyCode, false);
+  CGEventPost(kCGHIDEventTap, up);
+  CFRelease(down);
+  CFRelease(up);
+}
+
+// 不带扫入的“素点击”：用来复刻 computer use 那种一次就生效的点击，作为对照手法。
+- (void)postPlainClickAtPoint:(CGPoint)point holdMs:(NSInteger)holdMs approachDistance:(double)approachDistance {
+  if (approachDistance > 0.0) {
+    [self moveMouseTo:RandomPointNear(point, approachDistance) delayLow:12 delayHigh:22];
+    usleep((useconds_t)(RandomBetween(100, 180) * 1000));
+  }
+  [self moveMouseTo:point delayLow:10 delayHigh:20];
+  usleep((useconds_t)(RandomBetween(140, 240) * 1000));
+  CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
+  CGEventSetIntegerValueField(down, kCGMouseEventClickState, 1);
+  CGEventPost(kCGHIDEventTap, down);
+  usleep((useconds_t)holdMs * 1000);
+  CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, point, kCGMouseButtonLeft);
+  CGEventSetIntegerValueField(up, kCGMouseEventClickState, 1);
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);

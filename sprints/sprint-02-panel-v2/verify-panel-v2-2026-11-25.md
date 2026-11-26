@@ -816,3 +816,45 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 
 - `failed`：v0.2.22 的“2 秒即可回退”假设被实跑证伪。
 - `skipped`：42 秒后 ESC 是否一次成功仍需实机确认（本轮未在 >42s 的窗口里发过 ESC）。
+
+## v0.2.24 — 回退改为逐次换手法（2026-11-26 10:10）
+
+### 证据（v0.2.23 实跑，10:04–10:05）
+
+| 时间 | 事件 |
+|---|---|
+| 10:04:23 | 角色创建 → 点击“自定义外观” |
+| 10:04:37 | 阵营不平衡弹窗 → 按 Enter 关闭（第 1 次失败） |
+| 10:04:39–10:05:16 | 等待创建锁 42s（面板每 4 秒刷新倒计时） |
+| 10:05:17 / 21 / 25 | ESC 第 1–3 次，`frontmost=1`，界面无变化 |
+| 10:05:29 | ESC 第 1/8 次（计数已按新界面重置）→ 界面已是“角色创建” |
+| 10:05:33 | 用户手动停止 |
+
+- 42 秒锁定已过、游戏在前台，ESC 仍要第 3 次才生效 → 存在第二个未知因素。
+- 无法在本机复现该因素（需要真实客户端交互），所以把“猜”换成“一轮测完”。
+
+### 改动
+
+- `handleBackoutForScreen:` 新增手法阶梯（`performBackoutTechnique:screen:region:`）：
+  0 ESC 轻按 / 1 ESC 250ms / 2 ESC 800ms / 3 素点击 120ms / 4 素点击 400ms /
+  5 Tab+ESC / 6 双 ESC / 7 小移 90px 后单击。
+- 素点击走 `postPlainClickAtPoint:holdMs:approachDistance:`，不复用带扫入的 `postFirmClickAtPoint:`，
+  以便验证“扫入本身是不是副作用”。
+- 每屏上限 8 次（`MaxBackoutTries`），列表/规则集从第 4 种起；每次写
+  `backout tech=N name=… attempt=… screen=… frontmost=…`，面板状态同步显示手法名。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+
+$ ./Scripts/build.sh
+built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+  "CFBundleShortVersionString" => "0.2.24"
+```
+
+### failed / skipped
+
+- `failed`：无。
+- `skipped`：哪种手法生效需实机跑一轮；结果看 `backout tech=` 与紧随其后的界面切换即可判定。
