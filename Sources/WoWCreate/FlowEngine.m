@@ -955,6 +955,22 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);
+  // 合成的 ⌘ 修饰键不会自己复位：不显式抬起，后续所有按键都会变成 ⌘+X
+  // （实测表现为 ESC/Enter 失效，还会招出系统游戏浮层）。
+  [self releaseStuckModifiers];
+}
+
+// 把可能残留的修饰键（⌘⌥⇧⌃）显式抬起，并把修饰状态清零。
+- (void)releaseStuckModifiers {
+  const CGKeyCode modifiers[] = {55, 56, 58, 59};  // Cmd, Shift, Option, Control
+  for (size_t i = 0; i < sizeof(modifiers) / sizeof(modifiers[0]); i++) {
+    CGEventRef up = CGEventCreateKeyboardEvent(NULL, modifiers[i], false);
+    CGEventSetType(up, kCGEventFlagsChanged);
+    CGEventSetFlags(up, 0);
+    CGEventPost(kCGHIDEventTap, up);
+    CFRelease(up);
+  }
+  usleep(40 * 1000);
 }
 
 - (void)handleFailureDialog {
@@ -1529,6 +1545,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 - (void)postKeyCode:(CGKeyCode)keyCode {
   CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
   CGEventRef up = CGEventCreateKeyboardEvent(NULL, keyCode, false);
+  CGEventSetFlags(down, 0);
+  CGEventSetFlags(up, 0);
   CGEventPost(kCGHIDEventTap, down);
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
@@ -1537,9 +1555,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
 - (void)postKeyCode:(CGKeyCode)keyCode holdMs:(NSInteger)holdMs {
   CGEventRef down = CGEventCreateKeyboardEvent(NULL, keyCode, true);
+  CGEventSetFlags(down, 0);
   CGEventPost(kCGHIDEventTap, down);
   if (holdMs > 0) usleep((useconds_t)holdMs * 1000);
   CGEventRef up = CGEventCreateKeyboardEvent(NULL, keyCode, false);
+  CGEventSetFlags(up, 0);
   CGEventPost(kCGHIDEventTap, up);
   CFRelease(down);
   CFRelease(up);

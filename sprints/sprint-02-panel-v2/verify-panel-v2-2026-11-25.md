@@ -1045,3 +1045,32 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app
 
 - `failed`：无。
 - `skipped`：浮层被结束后的下一发输入是否立即生效需实机确认；若浮层反复出现，日志里的 `kill overlay count=` 会给出频率。
+
+## v0.2.30 — 假设：合成 ⌘V 的修饰键泄漏（2026-11-26 11:20）
+
+### 证据
+
+- v0.2.29 实跑日志里 8 次回退中有 4 次出现 `kill overlay`，且**每次都在 ESC 发出后约 1 秒内**，
+  说明是我们的按键把系统游戏浮层招出来的，而非外部触发。
+- 命名流程用 `pasteText:` 合成 ⌘V（`CGEventSetFlags(down, kCGEventFlagMaskCommand)`），
+  代码路径里没有任何一处显式抬起 ⌘。合成事件不改变真实键盘状态，但会改写系统修饰位，
+  于是后续 `postKeyCode:` 发出的 ESC 实际带 ⌘ → 游戏忽略、系统浮层被 ⌘ 组合键唤起。
+
+### 改动
+
+- 新增 `releaseStuckModifiers`（`Sources/WoWCreate/FlowEngine.m`）：对 55/56/58/59（⌘⇧⌥⌃）
+  各发一个 `kCGEventFlagsChanged` 的 key-up，flags 置 0，随后 40ms 缓冲。
+- `pasteText:` 末尾调用它。
+- `postKeyCode:` / `postKeyCode:holdMs:` 的 down/up 都显式 `CGEventSetFlags(…, 0)`。
+
+### 命令与输出
+
+```
+$ ./Scripts/test-classify.sh /tmp/wow-fixtures
+classify: 13 passed, 0 failed, 0 skipped (total 13)
+```
+
+### failed / skipped
+
+- `skipped`：实机验证“ESC 后不再出现 `kill overlay`、回退一次成功”需用户在线跑一轮。
+  若仍失败，按日志判断：`kill overlay` 是否还紧跟 ESC；不再出现则转“点游戏画面内安全点夺焦点”。

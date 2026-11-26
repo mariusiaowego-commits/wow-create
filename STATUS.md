@@ -154,6 +154,11 @@
   实测 `kill` 之后 launchd job 直接 exited、不会立即自启。
   处理：激活通知与 tick 两处都识别该 bundle id，直接 `forceTerminate` 再置前台 WoW
   （每轮最多 20 次），日志写 `kill overlay pid=… count=…`，面板提示“系统游戏浮层抢焦点 → 已结束它并收回焦点”。
+- v0.2.30：**修掉合成 ⌘V 的修饰键泄漏**。`pasteText:` 用 `CGEventSetFlags` 造 ⌘V，但合成事件不会让
+  系统修饰状态自动复位；此前从未显式抬起 ⌘，后续 ESC/Enter 实际是 ⌘ESC/⌘Enter（游戏不认，
+  还会把 `GameOverlayUI` 招出来）——与 v0.2.29 的日志（每次 kill overlay 都紧跟 ESC）吻合。
+  处理：`pasteText:` 末尾调用新增的 `releaseStuckModifiers`（显式抬起 ⌘⌥⇧⌃ 四个键并清零 flags）；
+  `postKeyCode:` 与 `postKeyCode:holdMs:` 对 down/up 都显式 `CGEventSetFlags(…, 0)`。
 ## 未完成
 
 - 真实 WoW 端到端未跑（需要用户在线）。
