@@ -11,7 +11,7 @@ created: 2026-11-25
 
 ```
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
 ```
 
 ```

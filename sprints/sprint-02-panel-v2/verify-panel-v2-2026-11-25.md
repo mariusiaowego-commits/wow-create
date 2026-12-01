@@ -53,7 +53,7 @@ created: 2026-11-25
 2. 命名界面未输入名字时显示“未识别”。同一方法实测
    `redRatio(BottomRight)=0.000`、`redRatio(BottomLeft)=0.570` —— “完成”在名字合法前是灰色禁用态，
    原规则要求 `BottomRight > 0.50`。
-3. 牧师点击偏左。1156×748 录屏（`/Users/mt16/Desktop/录屏2026-11-25 19.03.36.mov`）帧实测
+3. 牧师点击偏左。1156×748 录屏（`~/Desktop/录屏…mov`）帧实测
    牧师图标块 `x 0.583–0.653 / y 0.748–0.822`，中心 `(0.618, 0.785)`；
    原坐标 `x=0.5964` 落在图标左边缘内侧，叠加 ±5px 抖动即可点空。
    同一帧实测男性卡 `x 0.500–0.528 / y 0.063–0.118`，原 `x=0.4807` 实际落在“女性”卡上。
@@ -458,7 +458,7 @@ PASS  back-login.png     expected=登录界面     actual=登录界面
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
 $ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
   "CFBundleShortVersionString" => "0.2.14"
 ```
@@ -513,7 +513,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
 $ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
   "CFBundleShortVersionString" => "0.2.15"
 ```
@@ -561,7 +561,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
 $ plutil -p build/WoWCreate.app/Contents/Info.plist | grep ShortVersion
   "CFBundleShortVersionString" => "0.2.16"
 ```
@@ -671,7 +671,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.19"
 ```
 
@@ -707,7 +707,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.20"
 ```
 
@@ -740,7 +740,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.21"
 ```
 
@@ -769,7 +769,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.22"
 ```
 
@@ -808,7 +808,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.23"
 ```
 
@@ -850,7 +850,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.24"
 ```
 
@@ -881,7 +881,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.25"
 ```
 
@@ -920,7 +920,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.26"
 ```
 
@@ -954,7 +954,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.27"
 ```
 
@@ -998,7 +998,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.28"
 ```
 
@@ -1037,7 +1037,7 @@ $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app
+built: ~/dev/wow-create/build/WoWCreate.app
   "CFBundleShortVersionString" => "0.2.29"
 ```
 
@@ -1120,7 +1120,7 @@ classify: 13 passed, 0 failed, 0 skipped (total 13)
 $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app  (0.2.32)
+built: ~/dev/wow-create/build/WoWCreate.app  (0.2.32)
 ```
 
 ### failed / skipped
@@ -1154,7 +1154,7 @@ built: /Users/mt16/dev/wow-create/build/WoWCreate.app  (0.2.32)
 
 ```
 $ ./Scripts/build.sh
-built: /Users/mt16/dev/wow-create/build/WoWCreate.app   (0.2.33 / 106242e)
+built: ~/dev/wow-create/build/WoWCreate.app   (0.2.33 / 106242e)
 $ ./Scripts/test-classify.sh /tmp/wow-fixtures
 classify: 13 passed, 0 failed, 0 skipped (total 13)
 $ open build/WoWCreate.app && sleep 3
