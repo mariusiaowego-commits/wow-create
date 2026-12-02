@@ -232,7 +232,7 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   [content addSubview:headerTitle];
   self.headerTitleLabel = headerTitle;
 
-  NSTextField *headerSub = [NSTextField labelWithString:@"菜单栏常驻 · 不抢焦点"];
+  NSTextField *headerSub = [NSTextField labelWithString:@"给哈来来的册库兄弟"];
   headerSub.frame = NSMakeRect(margin + 308, 704, contentWidth - 308, 16);
   headerSub.alignment = NSTextAlignmentRight;
   headerSub.font = [NSFont systemFontOfSize:10.5];
