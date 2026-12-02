@@ -1235,17 +1235,24 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       // 弹窗还开着时先把它关掉，否则回退永远等不到界面切换。
       [self closeFailureDialogWithLabel:@"失败回退 → 关闭阵营不平衡弹窗"];
       return;
-    default:
-      // 未识别界面可能是 ESC 弹出的菜单，或客户端正在切场景；补一次 ESC 把菜单关掉。
-      if (screen == FlowScreenUnknown && self.backoutUnknownEscs < 2) {
+    default: {
+      if (screen != FlowScreenUnknown) {
+        [self emitStatus:@"失败回退：等待界面切换…"];
+        return;
+      }
+      // 未识别界面：可能是 ESC 菜单或客户端切场景。先补 ESC，两次后仍不识别就改点“后退”位置，
+      // 不再无限等待（旧逻辑一直等到 110 秒超时）。
+      if (self.backoutUnknownEscs < 2) {
         self.backoutUnknownEscs++;
         [self emitStatus:@"失败回退：界面未识别 → 按 ESC 关闭可能弹出的菜单"];
         [self postKeyCode:KeyCodeEscape];
         self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:RandomBetween(2.8, 3.4)];
         return;
       }
-      [self emitStatus:@"失败回退：等待界面切换…"];
-      return;
+      rect = FlowRegionRect(FlowRegionListBack);
+      label = @"失败回退：界面未识别 → 点“后退”位置";
+      break;
+    }
   }
 
   if (self.backoutNotBefore && self.backoutNotBefore.timeIntervalSinceNow > 0) {
@@ -1257,14 +1264,10 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     return;
   }
 
-  if (screen == self.backoutLastScreen && self.backoutLastClickAt &&
-      -self.backoutLastClickAt.timeIntervalSinceNow < 3.0) {
+  // 统一按时间节流：界面识别在相邻帧之间抖动时也不能连发；更不能因为“换了个界面”就清零尝试次数
+  // ——旧逻辑在 命名界面 ↔ 角色创建 之间抖动时，8 次上限永远到不了，回退会空转到 110 秒超时。
+  if (self.backoutLastClickAt && -self.backoutLastClickAt.timeIntervalSinceNow < 2.5) {
     return;
-  }
-
-  if (screen != self.backoutLastScreen) {
-    // 换了一个界面就重新开始加码计数。
-    self.backoutClickAttempts = 0;
   }
   self.backoutLastScreen = screen;
   self.backoutLastClickAt = [NSDate date];

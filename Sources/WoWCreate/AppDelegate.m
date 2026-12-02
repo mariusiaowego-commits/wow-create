@@ -127,6 +127,10 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
       [weakSelf updateStatusDot:running status:status];
       [weakSelf updateStatusIconRunning:running];
       weakSelf.stepButton.enabled = running && weakSelf.engine.singleStep;
+      // 冷却/恢复期间引擎不截图，识别行会停在上一个界面，容易误读；这里显式标出来。
+      if ([status containsString:@"冷却"]) {
+        weakSelf.panelScreenLabel.stringValue = @"识别：冷却中，暂停截图";
+      }
       // 运行中这些值已经写进引擎，改了也不会生效，还会把输入焦点从游戏抢走。
       weakSelf.mainNameField.enabled = !running;
       weakSelf.secondaryNameField.enabled = !running;
