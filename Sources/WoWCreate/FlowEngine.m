@@ -10,7 +10,7 @@
 @interface FlowEngine ()
 @property (atomic, assign, readwrite) BOOL isRunning;
 @property (atomic, assign) BOOL typing;
-@property (nonatomic, copy) NSString *processName;
+@property (atomic, copy) NSString *processName;
 @property (nonatomic, strong) ScreenCapture *capture;
 @property (nonatomic, strong, nullable) NSTimer *timer;
 @property (nonatomic, strong) dispatch_queue_t inputQueue;
@@ -46,6 +46,13 @@
 @property (nonatomic, assign) NSInteger dialogAttempts;
 @property (nonatomic, strong, nullable) NSDate *dialogLastAt;
 @property (nonatomic, strong, nullable) NSDate *dialogAbsentSince;
+@property (nonatomic, strong, nullable) NSDate *dialogSeenAt;
+@property (nonatomic, assign) BOOL dialogWaitLogged;
+@property (nonatomic, assign) NSInteger recoveryRounds;
+@property (nonatomic, strong, nullable) NSDate *recoveryCooldownUntil;
+@property (nonatomic, copy, nullable) NSString *recoveryReason;
+@property (nonatomic, assign) BOOL recoveryLogged;
+@property (nonatomic, strong, nullable) NSDate *lastAttemptAt;
 @property (nonatomic, assign) BOOL resubmitPending;
 @property (nonatomic, strong, nullable) NSDate *resubmitPendingSince;
 @property (nonatomic, assign) NSInteger resubmitCount;
@@ -53,6 +60,7 @@
 @property (nonatomic, assign) pid_t windowPid;
 @property (nonatomic, assign) BOOL rulePvPClicked;
 @property (nonatomic, assign) BOOL dialogHandled;
+@property (nonatomic, assign) BOOL dialogFromSubmit;
 @property (nonatomic, assign) BOOL singleStepPaused;
 @property (nonatomic, assign, readwrite) NSInteger cycleCount;
 @property (nonatomic, assign, readwrite) NSInteger failureCount;
@@ -193,6 +201,14 @@ static NSString *TextInputMethodName(TextInputMethod method) {
 static const NSInteger kMaxNamingFillRetries = 2;
 static const NSInteger MaxSubmitAttempts = 6;
 static const NSInteger MaxDialogAttempts = 6;
+// 没有“刚提交过创建”的语境时，居中红按钮多半是加载/取消弹窗，点了会取消重连。
+static const NSTimeInterval kDialogGraceSeconds = 90.0;
+// 夜里无人值守：“界面没响应”不再直接结束自动化，冷却后重置状态再来一轮；
+// 连续多轮都恢复不了才停，避免无限空转。
+static const NSInteger MaxRecoveryRounds = 12;
+static const NSTimeInterval kRecoveryCooldownSeconds = 45.0;
+// 防两屏震荡：15 分钟内没有任何新的建号提交/新轮次也停。
+static const NSTimeInterval kNoAttemptStopSeconds = 15.0 * 60.0;
 // 游戏按钮要按住 120ms 才认（实测：默认时长的合成点击对命名界面“后退”无效，按住 120ms 才生效）。
 static const useconds_t kClickHoldMicros = 120 * 1000;
 // 方案2 原地重提最多连做 20 次，之后转方案1 回退重连，再继续下一批 20 次。
@@ -301,6 +317,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.windowPid = 0;
   self.rulePvPClicked = NO;
   self.dialogHandled = NO;
+  self.dialogFromSubmit = NO;
+  self.dialogSeenAt = nil;
+  self.dialogWaitLogged = NO;
+  self.recoveryRounds = 0;
+  self.recoveryCooldownUntil = nil;
+  self.recoveryReason = nil;
+  self.recoveryLogged = NO;
+  self.lastAttemptAt = [NSDate date];
   self.dialogAttempts = 0;
   self.dialogLastAt = nil;
   self.dialogAbsentSince = nil;
@@ -360,6 +384,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
 - (void)tick {
   if (!self.isRunning) return;
+  if (self.lastAttemptAt && -self.lastAttemptAt.timeIntervalSinceNow >= kNoAttemptStopSeconds) {
+    [self stopWithStatus:[NSString stringWithFormat:@"连续 %.0f 分钟没有新的建号尝试，已停止（可能卡在来回切换的界面）",
+                                                  kNoAttemptStopSeconds / 60.0]];
+    return;
+  }
   if (self.lastProgressAt && -self.lastProgressAt.timeIntervalSinceNow >= kStallStopSeconds) {
     [self stopWithStatus:[NSString stringWithFormat:@"界面连续 %.0f 分钟没有任何变化，已停止（客户端可能卡住）",
                                                   kStallStopSeconds / 60.0]];
@@ -426,6 +455,22 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
   if (self.nextActionAt && [self.nextActionAt timeIntervalSinceNow] > 0) return;
 
+  // 恢复冷却期：只等，什么都不做。
+  if (self.recoveryCooldownUntil) {
+    if ([self.recoveryCooldownUntil timeIntervalSinceNow] > 0) {
+      if (!self.recoveryLogged) {
+        self.recoveryLogged = YES;
+        [self emitStatus:[NSString stringWithFormat:@"%@ → 冷却 %.0f 秒后自动重试（第 %ld/%ld 轮）",
+                                                   self.recoveryReason ?: @"卡住",
+                                                   kRecoveryCooldownSeconds,
+                                                   (long)self.recoveryRounds, (long)MaxRecoveryRounds]];
+      }
+      return;
+    }
+    self.recoveryCooldownUntil = nil;
+    self.recoveryLogged = NO;
+  }
+
   FlowScreen screen = [self classifySnapshot:snapshot];
   FlowScreen previous = self.lastScreen;
   if (screen != previous) {
@@ -441,9 +486,13 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   } else if (self.dialogAbsentSince == nil) {
     self.dialogAbsentSince = [NSDate date];
   } else if (-self.dialogAbsentSince.timeIntervalSinceNow > 3.0) {
+    // 连续 3 秒没看到弹窗才算这一段结束：单帧抖动不清状态，否则 90 秒宽限会反复重来。
     self.dialogAbsentSince = nil;
     self.dialogAttempts = 0;
     self.dialogHandled = NO;
+    self.dialogFromSubmit = NO;
+    self.dialogSeenAt = nil;
+    self.dialogWaitLogged = NO;
   }
   [self emitFlow];
 
@@ -465,7 +514,13 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
   if (self.backoutActive) {
     if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 110.0) {
-      [self stopWithStatus:@"失败回退超时（110 秒未回到登录界面），已停止"];
+      if ([self recoverFromStall:@"失败回退超时（110 秒未回到登录界面）" reset:^{
+        self.backoutClickAttempts = 0;
+        self.backoutLastScreen = FlowScreenUnknown;
+        self.backoutStartedAt = [NSDate date];
+      }]) {
+        return;
+      }
       return;
     }
     [self handleBackoutForScreen:screen];
@@ -530,6 +585,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.backoutNotBefore = nil;
       self.backoutLastScreen = FlowScreenUnknown;
       self.cycleCount++;
+      self.recoveryRounds = 0;
       break;
     case FlowScreenRuleSet:
       self.rulePvPClicked = NO;
@@ -739,8 +795,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         if (!self.submitButtonReady) {
           [self emitStatus:@"方案2：等待“完成”恢复可点…"];
           if (self.resubmitPendingSince && -self.resubmitPendingSince.timeIntervalSinceNow > 30.0) {
-            self.resubmitPending = NO;
-            [self stopWithStatus:@"方案2：“完成”30 秒内没有恢复可点，已停止"];
+            [self recoverFromStall:@"方案2：“完成”30 秒内没有恢复可点" reset:^{
+              self.resubmitPending = NO;
+              self.submittedAt = nil;
+              self.submitAttempts = 0;
+              self.submitStartedAt = nil;
+              self.namingStep = 2;   // 回到“等完成变红再提交”，否则会停在步骤 3 空等
+              self.namingReadyAt = nil;
+            }];
           }
           return;
         }
@@ -768,8 +830,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       if (!self.submitButtonReady) {
         // 按钮变灰 = 服务器已收到请求，这时再点没有意义。
         if (sinceStart > waitLimit) {
-          [self stopWithStatus:[NSString stringWithFormat:@"“完成”已变灰但 %ld 秒内没有服务器回应，已停止",
-                                                    (long)waitLimit]];
+          [self recoverFromStall:[NSString stringWithFormat:@"“完成”已变灰但 %ld 秒内没有服务器回应",
+                                                  (long)waitLimit] reset:^{
+            self.submittedAt = nil;
+            self.submitAttempts = 0;
+            self.submitStartedAt = nil;
+            self.namingStep = 2;
+            self.namingReadyAt = nil;
+          }];
         }
         return;
       }
@@ -780,7 +848,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         return;
       }
       if (sinceStart > waitLimit) {
-        [self stopWithStatus:[NSString stringWithFormat:@"“完成”连续 %ld 次无响应，已停止", (long)MaxSubmitAttempts]];
+        [self recoverFromStall:[NSString stringWithFormat:@"“完成”连续 %ld 次无响应",
+                                                (long)MaxSubmitAttempts] reset:^{
+          self.submittedAt = nil;
+          self.submitAttempts = 0;
+          self.submitStartedAt = nil;
+          self.namingStep = 2;
+          self.namingReadyAt = nil;
+        }];
       }
       break;
     }
@@ -789,6 +864,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 
 // 提交尝试：奇数次按 Enter（走 EditBox 的 OnEnterPressed，绕开鼠标），偶数次点“完成”。
 - (void)submitNameWithAttempt:(NSInteger)attempt {
+  self.lastAttemptAt = [NSDate date];
   self.submitAttempts = attempt;
   self.submitLastAt = [NSDate date];
   if (attempt % 2 == 1) {
@@ -811,7 +887,13 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 - (void)retryNamingFillWithDetail:(NSString *)detail {
   self.namingFillRetries++;
   if (self.namingFillRetries > kMaxNamingFillRetries) {
-    [self stopWithStatus:[NSString stringWithFormat:@"%@；所有输入方式均未生效，已停止", detail]];
+    if ([self recoverFromStall:[NSString stringWithFormat:@"%@；所有输入方式均未生效", detail] reset:^{
+      self.namingFillRetries = 0;
+      self.namingStep = 0;
+      self.namingReadyAt = nil;
+    }]) {
+      return;
+    }
     return;
   }
   self.namingStep = 0;
@@ -1011,11 +1093,44 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   usleep(40 * 1000);
 }
 
+// 卡死类故障的统一出口：不结束自动化，冷却后重置状态再来一轮。
+// 返回 YES 表示已进入恢复流程，调用方应立即 return。
+- (BOOL)recoverFromStall:(NSString *)reason reset:(void (^)(void))reset {
+  if (self.recoveryRounds >= MaxRecoveryRounds) {
+    [self stopWithStatus:[NSString stringWithFormat:@"连续 %ld 轮恢复失败（最后：%@），已停止",
+                                                  (long)MaxRecoveryRounds, reason]];
+    return NO;
+  }
+  self.recoveryRounds++;
+  self.recoveryReason = reason;
+  self.recoveryCooldownUntil = [NSDate dateWithTimeIntervalSinceNow:kRecoveryCooldownSeconds];
+  self.recoveryLogged = NO;
+  if (reset) reset();
+  return YES;
+}
+
 - (void)handleFailureDialog {
+
+  // 没有“刚提交过创建”的语境时，这个居中红按钮多半是加载/取消弹窗。
+  // 点它等于取消正在进行的重连，会把流程来回打翻 —— 先等它自己消失。
+  if (!self.dialogFromSubmit && !self.submittedAt) {
+    if (!self.dialogSeenAt) self.dialogSeenAt = [NSDate date];
+    NSTimeInterval age = -self.dialogSeenAt.timeIntervalSinceNow;
+    if (age < kDialogGraceSeconds) {
+      if (!self.dialogWaitLogged) {
+        self.dialogWaitLogged = YES;
+        [self emitStatus:@"疑似加载弹窗，等待它自己消失（不点击，避免取消重连）…"];
+      }
+      return;
+    }
+    [self emitStatus:[NSString stringWithFormat:@"弹窗已持续 %.0f 秒且无提交语境，按失败弹窗处理", age]];
+  }
+
   // 状态驱动：弹窗还在就继续尝试关闭，最多 MaxDialogAttempts 次，避免死循环。
   if (!self.dialogHandled) {
     self.dialogHandled = YES;
     if (self.submittedAt) {
+      self.dialogFromSubmit = YES;
       self.lastSubmitAt = self.submittedAt;
       self.submittedAt = nil;
       self.failureCount++;
@@ -1030,11 +1145,16 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
 }
 
 // 关弹窗：先按 Enter（走弹窗默认按钮），没关掉再点“确定”，两者交替。
-// 次数按同一段弹窗期累计，超上限直接停，避免无限循环点同一个按钮。
+// 次数按同一段弹窗期累计；超上限走统一恢复冷却，避免无限循环点同一个按钮。
 - (void)closeFailureDialogWithLabel:(NSString *)label {
   if (self.dialogAttempts >= MaxDialogAttempts) {
-    [self stopWithStatus:[NSString stringWithFormat:@"阵营不平衡弹窗连续 %ld 次未关闭，已停止",
-                                                  (long)MaxDialogAttempts]];
+    // 夜里无人值守：不再硬停，走统一的恢复冷却（受恢复轮次上限约束），避免两套冷却互相绕过。
+    [self recoverFromStall:[NSString stringWithFormat:@"阵营不平衡弹窗连续 %ld 次未关闭",
+                                                    (long)MaxDialogAttempts] reset:^{
+      self.dialogAttempts = 0;
+      self.dialogHandled = NO;
+      self.dialogSeenAt = nil;
+    }];
     return;
   }
   self.dialogAttempts++;
@@ -1099,6 +1219,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       label = @"失败回退 → 点击“取消”";
       break;
     case FlowScreenFailureDialog:
+      // 同样先排除加载/取消弹窗：点它会取消正在进行的重连，流程会原地打转。
+      if (!self.dialogFromSubmit && !self.submittedAt) {
+        if (!self.dialogSeenAt) self.dialogSeenAt = [NSDate date];
+        if (-self.dialogSeenAt.timeIntervalSinceNow < kDialogGraceSeconds) {
+          [self emitStatus:@"回退中遇到疑似加载弹窗，等它消失（不点击）…"];
+          return;
+        }
+      }
       // 弹窗还开着时先把它关掉，否则回退永远等不到界面切换。
       [self closeFailureDialogWithLabel:@"失败回退 → 关闭阵营不平衡弹窗"];
       return;
@@ -1141,8 +1269,14 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     self.backoutRemaining = MAX(0, self.backoutRemaining - 1);
   }
   if (self.backoutClickAttempts > MaxBackoutTries) {
-    [self stopWithStatus:[NSString stringWithFormat:@"回退连续 %ld 次未生效（当前界面：%@），已停止",
-                                                    (long)MaxBackoutTries, FlowScreenName(screen)]];
+    if ([self recoverFromStall:[NSString stringWithFormat:@"回退连续 %ld 次未生效（当前界面：%@）",
+                                            (long)MaxBackoutTries, FlowScreenName(screen)] reset:^{
+      self.backoutClickAttempts = 0;
+      self.backoutLastScreen = FlowScreenUnknown;
+      self.backoutStartedAt = [NSDate date];
+    }]) {
+      return;
+    }
     return;
   }
   // 创建类界面先试键盘（ESC），列表/规则集直接用点击（那里 ESC 不是返回绑定）。
@@ -1801,6 +1935,13 @@ static NSUInteger LongestCommonSubstring(NSString *a, NSString *b) {
   dispatch_async(self.inputQueue, ^{
     WriteDiag(@"tis selftest bg current=%@", CopyCurrentInputSourceID() ?: @"(null)");
   });
+}
+
+- (NSSize)targetWindowSize {
+  NSString *alias = self.processName.length > 0 ? self.processName : @"World of Warcraft";
+  CGRect bounds = [self.capture windowBoundsForTargetAlias:alias];
+  if (CGRectIsEmpty(bounds)) return NSZeroSize;
+  return NSMakeSize(bounds.size.width, bounds.size.height);
 }
 
 @end

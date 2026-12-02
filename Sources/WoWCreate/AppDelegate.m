@@ -24,7 +24,19 @@
 @property (nonatomic, strong) NSView *statusDot;
 @property (nonatomic, strong) NSTextField *panelScreenLabel;
 @property (nonatomic, strong) NSTextField *panelCountersLabel;
+@property (nonatomic, strong) NSTextField *windowSizeLabel;
+@property (nonatomic, strong) NSButton *checkWindowButton;
+@property (nonatomic, strong) NSTextField *windowGuideLabel;
+@property (nonatomic, strong) NSView *windowCard;
+@property (nonatomic, strong) NSView *configCard;
+@property (nonatomic, strong) NSTextField *mainNameLabel;
+@property (nonatomic, strong) NSTextField *secondaryNameLabel;
+@property (nonatomic, strong) NSTextField *hintLabel;
+@property (nonatomic, strong) NSScrollView *logScrollView;
 @property (nonatomic, strong) NSTextView *panelLogView;
+@property (nonatomic, strong) NSTextField *logHeaderLabel;
+@property (nonatomic, strong) NSButton *clearLogButton;
+@property (nonatomic, strong) NSButton *logCopyButton;
 @property (nonatomic, strong) NSButton *dryRunCheckbox;
 @property (nonatomic, strong) NSButton *singleStepCheckbox;
 @property (nonatomic, strong) NSPopUpButton *strategyPopUp;
@@ -33,6 +45,9 @@
 @property (nonatomic, strong) NSTextField *secondaryNameField;
 @property (nonatomic, strong) NSButton *hotKeyButton;
 @property (nonatomic, strong) NSTextField *versionLabel;
+@property (nonatomic, strong) NSTextField *permLabel;
+@property (nonatomic, strong) NSTextField *headerTitleLabel;
+@property (nonatomic, strong) NSTextField *headerSubLabel;
 @property (nonatomic, copy) NSString *currentVersion;
 @property (nonatomic, strong) NSWindow *hotKeyRecordWindow;
 @property (nonatomic, strong) NSTextField *hotKeyRecordLabel;
@@ -44,7 +59,29 @@
 @property (nonatomic, assign) BOOL anchorToClickPoint;
 @property (nonatomic, assign) BOOL panelHasCustomOrigin;
 @property (nonatomic, assign) BOOL anchoringPanel;
+@property (nonatomic, strong, nullable) NSTimer *windowCheckTimer;
+@property (nonatomic, strong) dispatch_queue_t windowCheckQueue;
+@property (nonatomic, assign) BOOL windowCheckInFlight;
 @end
+
+static const CGFloat kPanelWidth = 520.0;
+static const CGFloat kPanelHeight = 740.0;
+static const CGFloat kPanelMargin = 22.0;
+// 探针坐标按 1101×715（宽高比 1.54）标定：窗口太小或比例偏离都会让识别漂移。
+static const CGFloat kMinWindowWidth = 1024.0;
+static const CGFloat kMinWindowHeight = 667.0;
+static const CGFloat kTargetWindowWidth = 1101.0;
+static const CGFloat kTargetWindowHeight = 715.0;
+
+static BOOL IsTargetWindowSizeValid(NSSize size) {
+  return size.width >= kMinWindowWidth && size.height >= kMinWindowHeight;
+}
+
+static BOOL IsTargetWindowRatioValid(NSSize size) {
+  if (size.height <= 0.0) return NO;
+  CGFloat ratio = size.width / size.height;
+  return ratio >= 1.45 && ratio <= 1.65;
+}
 
 static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   NSUInteger flags = event.modifierFlags;
@@ -75,15 +112,26 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   if (modifiers == 0) modifiers = controlKey | optionKey | cmdKey | shiftKey;
 
   self.engine = [[FlowEngine alloc] init];
+  self.windowCheckQueue = dispatch_queue_create("local.wowcreate.windowcheck", DISPATCH_QUEUE_SERIAL);
   [self.engine runInputSourceSelfTest];
   __weak AppDelegate *weakSelf = self;
   self.engine.onStateChange = ^(BOOL running, NSString *status) {
     dispatch_async(dispatch_get_main_queue(), ^{
       weakSelf.panelToggleButton.title = running ? @"停止自动化" : @"开启自动化";
+      [weakSelf styleFlatButton:weakSelf.panelToggleButton
+                      background:running
+                        ? [NSColor colorWithSRGBRed:0.85 green:0.32 blue:0.30 alpha:1.0]
+                        : [NSColor colorWithSRGBRed:0.24 green:0.50 blue:0.92 alpha:1.0]
+                            text:[NSColor whiteColor]];
       weakSelf.panelStatusLabel.stringValue = [NSString stringWithFormat:@"状态：%@", status];
       [weakSelf updateStatusDot:running status:status];
       [weakSelf updateStatusIconRunning:running];
       weakSelf.stepButton.enabled = running && weakSelf.engine.singleStep;
+      // 运行中这些值已经写进引擎，改了也不会生效，还会把输入焦点从游戏抢走。
+      weakSelf.mainNameField.enabled = !running;
+      weakSelf.secondaryNameField.enabled = !running;
+      weakSelf.strategyPopUp.enabled = !running;
+      weakSelf.hotKeyButton.enabled = !running;
       if (![status isEqualToString:weakSelf.lastStatus]) {
         weakSelf.lastStatus = status;
         [weakSelf appendLog:status];
@@ -134,6 +182,7 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
   (void)notification;
+  [self stopWindowCheckTimer];
   [self.engine stop];
 }
 
@@ -147,7 +196,12 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
 - (void)buildPanelIfNeeded {
   if (self.panelWindow) return;
 
-  WoWPanel *panel = [[WoWPanel alloc] initWithContentRect:NSMakeRect(0, 0, 480, 534)
+  CGFloat width = kPanelWidth;
+  CGFloat height = kPanelHeight;
+  CGFloat margin = kPanelMargin;
+  CGFloat contentWidth = width - margin * 2.0;
+
+  WoWPanel *panel = [[WoWPanel alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
                                                 styleMask:NSWindowStyleMaskBorderless |
                                                           NSWindowStyleMaskNonactivatingPanel
                                                   backing:NSBackingStoreBuffered
@@ -169,84 +223,152 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   content.layer.backgroundColor = [NSColor colorWithWhite:0.14 alpha:1.0].CGColor;
   content.layer.borderWidth = 1;
   content.layer.borderColor = [NSColor colorWithWhite:0.30 alpha:1.0].CGColor;
-  CGFloat width = 480;
 
+  // 1. 标题行
+  NSTextField *headerTitle = [NSTextField labelWithString:@"WoW 建号自动化"];
+  headerTitle.frame = NSMakeRect(margin, 702, 300, 18);
+  headerTitle.font = [NSFont boldSystemFontOfSize:14];
+  headerTitle.textColor = [NSColor colorWithWhite:0.92 alpha:1.0];
+  [content addSubview:headerTitle];
+  self.headerTitleLabel = headerTitle;
+
+  NSTextField *headerSub = [NSTextField labelWithString:@"菜单栏常驻 · 不抢焦点"];
+  headerSub.frame = NSMakeRect(margin + 308, 704, contentWidth - 308, 16);
+  headerSub.alignment = NSTextAlignmentRight;
+  headerSub.font = [NSFont systemFontOfSize:10.5];
+  headerSub.textColor = [NSColor colorWithWhite:0.45 alpha:1.0];
+  [content addSubview:headerSub];
+  self.headerSubLabel = headerSub;
+
+  // 2. 操作行
   self.panelToggleButton = [NSButton buttonWithTitle:@"开启自动化" target:self action:@selector(toggleAutomation:)];
-  self.panelToggleButton.frame = NSMakeRect(20, 486, 140, 32);
-  self.panelToggleButton.bezelStyle = NSBezelStyleRounded;
+  self.panelToggleButton.frame = NSMakeRect(margin, 656, 176, 32);
+  [self styleFlatButton:self.panelToggleButton
+              background:[NSColor colorWithSRGBRed:0.24 green:0.50 blue:0.92 alpha:1.0]
+                    text:[NSColor whiteColor]];
   [content addSubview:self.panelToggleButton];
 
   self.hotKeyButton = [NSButton buttonWithTitle:@"停止键" target:self action:@selector(changeStopHotKey:)];
-  self.hotKeyButton.frame = NSMakeRect(168, 486, 192, 32);
-  self.hotKeyButton.bezelStyle = NSBezelStyleRounded;
+  self.hotKeyButton.frame = NSMakeRect(margin + 188, 656, 172, 32);
+  [self styleFlatButton:self.hotKeyButton
+              background:[NSColor colorWithWhite:1.0 alpha:0.10]
+                    text:[NSColor colorWithWhite:0.92 alpha:1.0]];
   [content addSubview:self.hotKeyButton];
   [self updateHotKeyButton];
 
   NSButton *quitButton = [NSButton buttonWithTitle:@"退出" target:self action:@selector(quitApp:)];
-  quitButton.frame = NSMakeRect(width - 80, 486, 60, 32);
-  quitButton.bezelStyle = NSBezelStyleRounded;
+  quitButton.frame = NSMakeRect(width - margin - 104, 656, 104, 32);
+  [self styleFlatButton:quitButton
+              background:[NSColor colorWithWhite:1.0 alpha:0.06]
+                    text:[NSColor colorWithWhite:0.72 alpha:1.0]];
   [content addSubview:quitButton];
 
-  self.statusPill = [[NSView alloc] initWithFrame:NSMakeRect(20, 452, width - 40, 28)];
-  self.statusPill.wantsLayer = YES;
-  self.statusPill.layer.cornerRadius = 7;
-  self.statusPill.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.10].CGColor;
-  [content addSubview:self.statusPill];
+  // 3. 状态卡片
+  NSView *statusCard = [self makeCardWithFrame:NSMakeRect(margin, 566, contentWidth, 76)];
+  [content addSubview:statusCard];
+  self.statusPill = statusCard;
 
-  self.statusDot = [[NSView alloc] initWithFrame:NSMakeRect(12, 10, 8, 8)];
+  self.statusDot = [[NSView alloc] initWithFrame:NSMakeRect(16, 46, 8, 8)];
   self.statusDot.wantsLayer = YES;
   self.statusDot.layer.cornerRadius = 4;
-  [self.statusPill addSubview:self.statusDot];
+  [statusCard addSubview:self.statusDot];
 
   self.panelStatusLabel = [NSTextField labelWithString:@"状态：已停止"];
-  self.panelStatusLabel.frame = NSMakeRect(28, 4, width - 40 - 36, 20);
-  self.panelStatusLabel.font = [NSFont boldSystemFontOfSize:13];
+  self.panelStatusLabel.frame = NSMakeRect(34, 42, 424, 20);
+  self.panelStatusLabel.font = [NSFont boldSystemFontOfSize:14];
   self.panelStatusLabel.textColor = [NSColor colorWithWhite:1.0 alpha:1.0];
   self.panelStatusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-  [self.statusPill addSubview:self.panelStatusLabel];
+  [statusCard addSubview:self.panelStatusLabel];
   [self updateStatusDot:NO status:@"已停止"];
 
-  self.panelScreenLabel = [NSTextField labelWithString:@"识别：等待启动"];
-  self.panelScreenLabel.frame = NSMakeRect(20, 430, 210, 20);
-  self.panelScreenLabel.font = [NSFont systemFontOfSize:12];
-  self.panelScreenLabel.textColor = [NSColor colorWithWhite:0.76 alpha:1.0];
-  [content addSubview:self.panelScreenLabel];
-
   self.panelCountersLabel = [NSTextField labelWithString:@"第 0 轮 · 失败 0 · 操作 0"];
-  self.panelCountersLabel.frame = NSMakeRect(230, 430, width - 250, 20);
+  self.panelCountersLabel.frame = NSMakeRect(300, 16, 158, 16);
   self.panelCountersLabel.alignment = NSTextAlignmentRight;
-  self.panelCountersLabel.font = [NSFont systemFontOfSize:12];
-  self.panelCountersLabel.textColor = [NSColor colorWithWhite:0.76 alpha:1.0];
-  [content addSubview:self.panelCountersLabel];
+  self.panelCountersLabel.font = [NSFont systemFontOfSize:11.5];
+  self.panelCountersLabel.textColor = [NSColor colorWithWhite:0.62 alpha:1.0];
+  [statusCard addSubview:self.panelCountersLabel];
 
-  NSTextField *mainLabel = [NSTextField labelWithString:@"主名"];
-  mainLabel.frame = NSMakeRect(20, 405, 34, 18);
-  [content addSubview:mainLabel];
-  self.mainNameField = [[NSTextField alloc] initWithFrame:NSMakeRect(56, 400, 120, 24)];
+  self.panelScreenLabel = [NSTextField labelWithString:@"识别：等待启动"];
+  self.panelScreenLabel.frame = NSMakeRect(34, 16, 258, 16);
+  self.panelScreenLabel.font = [NSFont systemFontOfSize:11];
+  self.panelScreenLabel.textColor = [NSColor colorWithWhite:0.62 alpha:1.0];
+  self.panelScreenLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  [statusCard addSubview:self.panelScreenLabel];
+
+  // 4. 窗口尺寸卡片（指引常显，尺寸变化时只换文字、不动版面）
+  NSView *windowCard = [self makeCardWithFrame:NSMakeRect(margin, 452, contentWidth, 100)];
+  [content addSubview:windowCard];
+  self.windowCard = windowCard;
+
+  NSTextField *windowTitle = [NSTextField labelWithString:@"游戏窗口"];
+  windowTitle.frame = NSMakeRect(16, 68, 76, 18);
+  windowTitle.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+  windowTitle.textColor = [NSColor colorWithWhite:0.55 alpha:1.0];
+  [windowCard addSubview:windowTitle];
+
+  self.windowSizeLabel = [NSTextField labelWithString:@"未检测到 WoW 窗口"];
+  self.windowSizeLabel.frame = NSMakeRect(100, 66, 290, 20);
+  self.windowSizeLabel.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+  self.windowSizeLabel.textColor = [NSColor colorWithWhite:0.65 alpha:1.0];
+  self.windowSizeLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  [windowCard addSubview:self.windowSizeLabel];
+
+  self.checkWindowButton = [NSButton buttonWithTitle:@"检测" target:self action:@selector(checkWindowNow:)];
+  self.checkWindowButton.frame = NSMakeRect(contentWidth - 72, 62, 56, 22);
+  self.checkWindowButton.bezelStyle = NSBezelStyleRounded;
+  self.checkWindowButton.controlSize = NSControlSizeSmall;
+  self.checkWindowButton.font = [NSFont systemFontOfSize:12];
+  [windowCard addSubview:self.checkWindowButton];
+
+  self.windowGuideLabel = [NSTextField labelWithString:
+    @"打开 WoW 并停留在连接/选服界面，本行每 2 秒自动复查。"];
+  self.windowGuideLabel.frame = NSMakeRect(16, 12, contentWidth - 32, 44);
+  self.windowGuideLabel.font = [NSFont systemFontOfSize:11];
+  self.windowGuideLabel.textColor = [NSColor colorWithWhite:0.62 alpha:1.0];
+  self.windowGuideLabel.lineBreakMode = NSLineBreakByWordWrapping;
+  self.windowGuideLabel.usesSingleLineMode = NO;
+  self.windowGuideLabel.maximumNumberOfLines = 3;
+  [windowCard addSubview:self.windowGuideLabel];
+
+  // 5. 配置卡片
+  NSView *configCard = [self makeCardWithFrame:NSMakeRect(margin, 340, contentWidth, 98)];
+  [content addSubview:configCard];
+  self.configCard = configCard;
+
+  self.mainNameLabel = [NSTextField labelWithString:@"主名"];
+  self.mainNameLabel.frame = NSMakeRect(16, 63, 32, 18);
+  self.mainNameLabel.font = [NSFont systemFontOfSize:12];
+  [configCard addSubview:self.mainNameLabel];
+
+  self.mainNameField = [[NSTextField alloc] initWithFrame:NSMakeRect(52, 56, 180, 26)];
+  self.mainNameField.font = [NSFont systemFontOfSize:13];
   self.mainNameField.stringValue = [NSUserDefaults.standardUserDefaults stringForKey:@"MainName"] ?: @"ask";
   self.mainNameField.placeholderString = @"ask";
-  [content addSubview:self.mainNameField];
+  [configCard addSubview:self.mainNameField];
 
-  NSTextField *secondaryLabel = [NSTextField labelWithString:@"副名"];
-  secondaryLabel.frame = NSMakeRect(196, 405, 34, 18);
-  [content addSubview:secondaryLabel];
-  self.secondaryNameField = [[NSTextField alloc] initWithFrame:NSMakeRect(232, 400, 180, 24)];
+  self.secondaryNameLabel = [NSTextField labelWithString:@"副名"];
+  self.secondaryNameLabel.frame = NSMakeRect(244, 63, 32, 18);
+  self.secondaryNameLabel.font = [NSFont systemFontOfSize:12];
+  [configCard addSubview:self.secondaryNameLabel];
+
+  self.secondaryNameField = [[NSTextField alloc] initWithFrame:NSMakeRect(280, 56, 180, 26)];
+  self.secondaryNameField.font = [NSFont systemFontOfSize:13];
   self.secondaryNameField.stringValue = [NSUserDefaults.standardUserDefaults stringForKey:@"SecondaryName"] ?: @"timemachine";
   self.secondaryNameField.placeholderString = @"timemachine";
-  [content addSubview:self.secondaryNameField];
+  [configCard addSubview:self.secondaryNameField];
 
   self.dryRunCheckbox = [NSButton checkboxWithTitle:@"演练（不点击）" target:self action:@selector(toggleDryRun:)];
-  self.dryRunCheckbox.frame = NSMakeRect(20, 370, 124, 20);
   self.dryRunCheckbox.state = NSControlStateValueOff;
-  [content addSubview:self.dryRunCheckbox];
+  self.dryRunCheckbox.frame = NSMakeRect(16, 17, 110, 20);
+  [configCard addSubview:self.dryRunCheckbox];
 
   self.singleStepCheckbox = [NSButton checkboxWithTitle:@"单步模式" target:self action:@selector(toggleSingleStep:)];
-  self.singleStepCheckbox.frame = NSMakeRect(148, 370, 84, 20);
   self.singleStepCheckbox.state = NSControlStateValueOff;
-  [content addSubview:self.singleStepCheckbox];
+  self.singleStepCheckbox.frame = NSMakeRect(128, 17, 84, 20);
+  [configCard addSubview:self.singleStepCheckbox];
 
   // 失败后怎么继续：方案1 退回登录重走全流程，方案2 留在命名界面直接再提交。
-  self.strategyPopUp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(236, 366, 132, 26) pullsDown:NO];
+  self.strategyPopUp = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(220, 12, 150, 26) pullsDown:NO];
   [self.strategyPopUp addItemsWithTitles:@[@"方案1 回退重连", @"方案2 原地重提"]];
   self.strategyPopUp.font = [NSFont systemFontOfSize:12];
   self.strategyPopUp.target = self;
@@ -255,29 +377,59 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   BOOL strategyChosen = [NSUserDefaults.standardUserDefaults objectForKey:@"wow.strategy"] != nil;
   NSInteger savedStrategy = [NSUserDefaults.standardUserDefaults integerForKey:@"wow.strategy"];
   [self.strategyPopUp selectItemAtIndex:(strategyChosen && savedStrategy == FlowStrategyBackout) ? 0 : 1];
-  [content addSubview:self.strategyPopUp];
+  [configCard addSubview:self.strategyPopUp];
 
   self.stepButton = [NSButton buttonWithTitle:@"执行一步" target:self action:@selector(stepOnce:)];
-  self.stepButton.frame = NSMakeRect(width - 104, 364, 84, 28);
   self.stepButton.bezelStyle = NSBezelStyleRounded;
+  self.stepButton.frame = NSMakeRect(contentWidth - 100, 12, 84, 26);
   self.stepButton.enabled = NO;
-  [content addSubview:self.stepButton];
+  [configCard addSubview:self.stepButton];
 
-  NSTextField *hint = [NSTextField labelWithString:
-    @"运行中面板常驻且不抢焦点；默认停止键 ⌃⌥⌘⇧K，可在上方重录。\n方案2＝原地重提 20 次 → 回退重连 → 再来 20 次，循环到建号成功为止；只有界面连续 10 分钟无变化才自动停。"];
-  hint.frame = NSMakeRect(20, 322, width - 40, 36);
-  hint.font = [NSFont systemFontOfSize:11];
-  hint.textColor = [NSColor colorWithWhite:0.68 alpha:1.0];
-  hint.lineBreakMode = NSLineBreakByWordWrapping;
-  hint.maximumNumberOfLines = 2;
-  [content addSubview:hint];
+  // 6. 提示文案
+  self.hintLabel = [NSTextField labelWithString:
+    @"面板常驻不抢焦点；停止键见上方按钮，点击可重录。\n方案2 = 原地重提 20 次 → 回退重连 → 再 20 次，直到建号成功。"];
+  self.hintLabel.frame = NSMakeRect(margin, 296, contentWidth, 32);
+  self.hintLabel.font = [NSFont systemFontOfSize:11];
+  self.hintLabel.textColor = [NSColor colorWithWhite:0.58 alpha:1.0];
+  self.hintLabel.lineBreakMode = NSLineBreakByWordWrapping;
+  self.hintLabel.usesSingleLineMode = NO;
+  self.hintLabel.maximumNumberOfLines = 3;
+  [content addSubview:self.hintLabel];
 
-  NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(20, 54, width - 40, 234)];
+  // 7. 日志区（标题行 + 控制台）
+  NSTextField *logHeader = [NSTextField labelWithString:@"运行日志"];
+  logHeader.frame = NSMakeRect(margin, 270, 120, 16);
+  logHeader.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+  logHeader.textColor = [NSColor colorWithWhite:0.55 alpha:1.0];
+  [content addSubview:logHeader];
+  self.logHeaderLabel = logHeader;
+
+  NSButton *clearLogButton = [NSButton buttonWithTitle:@"清空" target:self action:@selector(clearLog:)];
+  clearLogButton.frame = NSMakeRect(382, 266, 44, 20);
+  clearLogButton.bezelStyle = NSBezelStyleInline;
+  clearLogButton.bordered = NO;
+  clearLogButton.font = [NSFont systemFontOfSize:11];
+  clearLogButton.contentTintColor = [NSColor colorWithWhite:0.55 alpha:1.0];
+  [content addSubview:clearLogButton];
+  self.clearLogButton = clearLogButton;
+
+  NSButton *copyLogButton = [NSButton buttonWithTitle:@"复制" target:self action:@selector(copyLog:)];
+  copyLogButton.frame = NSMakeRect(430, 266, 46, 20);
+  copyLogButton.bezelStyle = NSBezelStyleInline;
+  copyLogButton.bordered = NO;
+  copyLogButton.font = [NSFont systemFontOfSize:11];
+  copyLogButton.contentTintColor = [NSColor colorWithWhite:0.55 alpha:1.0];
+  [content addSubview:copyLogButton];
+  self.logCopyButton = copyLogButton;
+
+  NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(margin, 78, contentWidth, 184)];
   scroll.hasVerticalScroller = YES;
   scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   scroll.borderType = NSBezelBorder;
+  scroll.drawsBackground = YES;
+  scroll.backgroundColor = [NSColor colorWithWhite:0.10 alpha:1.0];
 
-  NSTextView *logView = [[NSTextView alloc] initWithFrame:scroll.bounds];
+  NSTextView *logView = [[NSTextView alloc] initWithFrame:NSZeroRect];
   logView.editable = NO;
   logView.selectable = YES;
   logView.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
@@ -293,21 +445,55 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
     NSForegroundColorAttributeName: [NSColor whiteColor]
   };
   logView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  logView.verticallyResizable = YES;
+  logView.horizontallyResizable = NO;
+  logView.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+  logView.textContainer.widthTracksTextView = YES;
   scroll.documentView = logView;
   [content addSubview:scroll];
 
+  self.logScrollView = scroll;
   self.panelLogView = logView;
+
+  // 8. 底部版本行 + 权限行
   self.versionLabel = [NSTextField labelWithString:@"版本：读取中…"];
-  self.versionLabel.frame = NSMakeRect(20, 8, width - 40, 40);
+  self.versionLabel.frame = NSMakeRect(margin, 44, contentWidth, 14);
   self.versionLabel.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightRegular];
-  self.versionLabel.textColor = [NSColor colorWithWhite:0.72 alpha:1.0];
-  self.versionLabel.maximumNumberOfLines = 3;
-  self.versionLabel.lineBreakMode = NSLineBreakByWordWrapping;
+  self.versionLabel.textColor = [NSColor colorWithWhite:0.62 alpha:1.0];
+  self.versionLabel.lineBreakMode = NSLineBreakByTruncatingTail;
   [content addSubview:self.versionLabel];
+
+  self.permLabel = [NSTextField labelWithString:@"权限：检查中…"];
+  self.permLabel.frame = NSMakeRect(margin, 26, contentWidth, 14);
+  self.permLabel.font = [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightRegular];
+  self.permLabel.textColor = [NSColor colorWithWhite:0.62 alpha:1.0];
+  self.permLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+  [content addSubview:self.permLabel];
+
   self.panelWindow = panel;
   if ([NSUserDefaults.standardUserDefaults stringForKey:@"PanelCustomFrame"].length) {
     self.panelHasCustomOrigin = YES;
   }
+}
+
+- (void)styleFlatButton:(NSButton *)button background:(NSColor *)background text:(NSColor *)text {
+  button.bezelStyle = NSBezelStyleInline;
+  button.bordered = NO;
+  button.wantsLayer = YES;
+  button.layer.cornerRadius = 7;
+  button.layer.backgroundColor = background.CGColor;
+  button.contentTintColor = text;
+  button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+}
+
+- (NSView *)makeCardWithFrame:(NSRect)frame {
+  NSView *card = [[NSView alloc] initWithFrame:frame];
+  card.wantsLayer = YES;
+  card.layer.cornerRadius = 10;
+  card.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.055].CGColor;
+  card.layer.borderWidth = 1;
+  card.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.09].CGColor;
+  return card;
 }
 
 - (BOOL)anchorPanelToStatusItem {
@@ -327,8 +513,8 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
         }
       }
       NSRect vf = host.visibleFrame;
-      CGFloat x = MIN(MAX(NSMinX(saved), NSMinX(vf)), NSMaxX(vf) - NSWidth(saved));
-      CGFloat y = MIN(MAX(NSMinY(saved), NSMinY(vf)), NSMaxY(vf) - NSHeight(saved));
+      CGFloat x = MIN(MAX(NSMinX(saved), NSMinX(vf)), NSMaxX(vf) - NSWidth(panelFrame));
+      CGFloat y = MIN(MAX(NSMinY(saved), NSMinY(vf)), NSMaxY(vf) - NSHeight(panelFrame));
       self.anchoringPanel = YES;
       [self.panelWindow setFrameOrigin:NSMakePoint(x, y)];
       self.anchoringPanel = NO;
@@ -429,6 +615,7 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   } else {
     [self.panelWindow orderFrontRegardless];
   }
+  [self startWindowCheckTimer];
   [self scheduleReanchor];
 }
 
@@ -449,6 +636,7 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
         [strongSelf.panelWindow makeKeyAndOrderFront:nil];
         [NSApp activateIgnoringOtherApps:YES];
       }
+      [strongSelf startWindowCheckTimer];
       [strongSelf scheduleReanchor];
     } else {
       [strongSelf schedulePendingShow];
@@ -470,11 +658,121 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
 
 - (void)hidePanel {
   self.pendingShowAttempts = 0;
+  [self stopWindowCheckTimer];
   [self.panelWindow orderOut:nil];
   self.engine.panelOpen = NO;
   if (self.engine.isRunning && NSApp.isActive) {
     [self activateTargetApplication];
   }
+}
+
+- (void)startWindowCheckTimer {
+  [self stopWindowCheckTimer];
+  [self refreshWindowSize];
+  self.windowCheckTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+                                                           target:self
+                                                         selector:@selector(windowCheckTimerFired:)
+                                                         userInfo:nil
+                                                          repeats:YES];
+}
+
+- (void)stopWindowCheckTimer {
+  if (self.windowCheckTimer) {
+    [self.windowCheckTimer invalidate];
+    self.windowCheckTimer = nil;
+  }
+}
+
+- (void)windowCheckTimerFired:(NSTimer *)timer {
+  (void)timer;
+  if (!self.panelWindow.isVisible) {
+    [self stopWindowCheckTimer];
+    return;
+  }
+  [self refreshWindowSize];
+}
+
+- (void)checkWindowNow:(id)sender {
+  (void)sender;
+  [self refreshWindowSize];
+}
+
+- (void)refreshWindowSize {
+  if (!self.windowSizeLabel || self.windowCheckInFlight) return;
+  self.windowCheckInFlight = YES;
+  __weak AppDelegate *weakSelf = self;
+  dispatch_async(self.windowCheckQueue, ^{
+    AppDelegate *strongSelf = weakSelf;
+    if (!strongSelf) return;
+    NSSize size = [strongSelf.engine targetWindowSize];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      AppDelegate *mainSelf = weakSelf;
+      if (!mainSelf) return;
+      mainSelf.windowCheckInFlight = NO;
+      [mainSelf applyWindowSize:size];
+    });
+  });
+}
+
+- (void)applyWindowSize:(NSSize)size {
+  if (!self.windowSizeLabel) return;
+  NSFont *baseFont = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
+  NSFont *badgeFont = [NSFont boldSystemFontOfSize:12];
+  NSColor *okGreen = [NSColor colorWithRed:0.30 green:0.82 blue:0.55 alpha:1.0];
+  NSColor *warnOrange = [NSColor colorWithRed:0.95 green:0.62 blue:0.20 alpha:1.0];
+  NSString *guide = @"";
+
+  if (size.width <= 0.0 || size.height <= 0.0) {
+    NSDictionary *attrs = @{
+      NSFontAttributeName: baseFont,
+      NSForegroundColorAttributeName: [NSColor colorWithWhite:0.65 alpha:1.0]
+    };
+    self.windowSizeLabel.attributedStringValue =
+      [[NSAttributedString alloc] initWithString:@"未检测到 WoW 窗口" attributes:attrs];
+    guide = @"打开 WoW 并停留在连接/选服界面，本行每 2 秒自动复查。\n"
+            @"找到窗口后，这里会显示当前尺寸和是否可用。";
+  } else {
+    long width = lround(size.width);
+    long height = lround(size.height);
+    BOOL sizeOK = IsTargetWindowSizeValid(size);
+    BOOL ratioOK = IsTargetWindowRatioValid(size);
+    NSString *prefix = [NSString stringWithFormat:@"窗口 %ld×%ld ", width, height];
+    NSString *badge = @"";
+    NSColor *textColor = [NSColor colorWithWhite:0.86 alpha:1.0];
+    NSColor *badgeColor = okGreen;
+
+    if (sizeOK && ratioOK) {
+      badge = @"✓ 合适";
+      guide = @"尺寸合适，可以开始。运行中不要再拖动 WoW 窗口。\n"
+              @"目标 1101×715（最低 1024×667）。";
+    } else if (!sizeOK) {
+      badge = @"⚠ 太小";
+      badgeColor = warnOrange;
+      textColor = warnOrange;
+      guide = @"把 WoW 窗口右下角往右下拖：目标 1101×715，最低 1024×667。\n"
+              @"松手后 2 秒自动复查，也可以点右侧“检测”。";
+    } else {
+      badge = @"⚠ 比例偏";
+      badgeColor = warnOrange;
+      textColor = warnOrange;
+      CGFloat ratio = size.height > 0 ? size.width / size.height : 0;
+      guide = [NSString stringWithFormat:@"宽高比 %.2f 偏离标定值 1.54，识别坐标会漂移。", ratio];
+      guide = [guide stringByAppendingString:@"\n把窗口拉到 1101×715 再开始。"];
+    }
+
+    NSMutableAttributedString *attributed = [[NSMutableAttributedString alloc] init];
+    [attributed appendAttributedString:[[NSAttributedString alloc] initWithString:prefix attributes:@{
+      NSFontAttributeName: baseFont,
+      NSForegroundColorAttributeName: textColor
+    }]];
+    [attributed appendAttributedString:[[NSAttributedString alloc] initWithString:badge attributes:@{
+      NSFontAttributeName: badgeFont,
+      NSForegroundColorAttributeName: badgeColor
+    }]];
+    self.windowSizeLabel.attributedStringValue = attributed;
+  }
+
+  self.windowGuideLabel.stringValue = guide;
 }
 
 - (NSString *)versionStringFromInfo:(NSDictionary *)info {
@@ -491,30 +789,35 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   }
   NSString *plistPath = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"];
   NSDictionary *diskInfo = [NSDictionary dictionaryWithContentsOfFile:plistPath];
-  NSMutableString *text = [NSMutableString stringWithFormat:@"当前  %@", self.currentVersion];
+  NSMutableString *text = [NSMutableString stringWithFormat:@"版本 %@", self.currentVersion];
   if (!diskInfo) {
-    [text appendString:@"\n磁盘  读取失败（可能正在重建）"];
+    [text appendString:@" · 磁盘读取失败（可能正在重建）"];
     self.versionLabel.textColor = [NSColor systemOrangeColor];
   } else {
     NSString *diskVersion = [self versionStringFromInfo:diskInfo];
     if ([diskVersion isEqualToString:self.currentVersion]) {
-      [text appendFormat:@"\n磁盘  %@  ✓ 已是最新", diskVersion];
-      self.versionLabel.textColor = [NSColor colorWithWhite:0.72 alpha:1.0];
+      [text appendString:@" · 磁盘 ✓ 已是最新"];
+      self.versionLabel.textColor = [NSColor colorWithWhite:0.62 alpha:1.0];
     } else {
-      [text appendFormat:@"\n磁盘  %@  ⚠ 已更新，重启 App", diskVersion];
+      [text appendString:@" · 磁盘 ⚠ 已更新，重启 App"];
       self.versionLabel.textColor = [NSColor systemOrangeColor];
     }
   }
+  self.versionLabel.stringValue = text;
+
   BOOL axTrusted = AXIsProcessTrusted();
   BOOL screenReady = CGPreflightScreenCaptureAccess();
-  [text appendFormat:@"\n权限  辅助功能 %@ · 屏幕录制 %@", axTrusted ? @"✓" : @"✗",
-                     screenReady ? @"✓" : @"✗（授权后需重启 App）"];
+  NSMutableString *perm = [NSMutableString stringWithString:@"权限 "];
+  [perm appendFormat:@"辅助功能 %@ · 屏幕录制 %@", axTrusted ? @"✓" : @"✗",
+                           screenReady ? @"✓" : @"✗"];
   if (!axTrusted || !screenReady) {
-    self.versionLabel.textColor = [NSColor systemOrangeColor];
+    [perm appendString:@"（授权后需重启 App）"];
+    self.permLabel.textColor = [NSColor systemOrangeColor];
+  } else {
+    self.permLabel.textColor = [NSColor colorWithWhite:0.62 alpha:1.0];
   }
-  self.versionLabel.stringValue = text;
+  self.permLabel.stringValue = perm;
 }
-
 - (void)appendLog:(NSString *)message {
   if (!self.panelLogView || !message) return;
   NSString *line = [NSString stringWithFormat:@"%@  %@\n",
@@ -529,6 +832,18 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   [self.panelLogView.textStorage
     appendAttributedString:[[NSAttributedString alloc] initWithString:line attributes:attributes]];
   [self.panelLogView scrollToEndOfDocument:nil];
+}
+
+- (void)clearLog:(id)sender {
+  (void)sender;
+  self.panelLogView.string = @"";
+}
+
+- (void)copyLog:(id)sender {
+  (void)sender;
+  NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
+  [pasteboard clearContents];
+  [pasteboard setString:self.panelLogView.string ?: @"" forType:NSPasteboardTypeString];
 }
 
 - (void)toggleDryRun:(id)sender {
@@ -573,7 +888,6 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
   self.engine.singleStep = self.singleStepCheckbox.state == NSControlStateValueOn;
   self.engine.strategy = self.strategyPopUp.indexOfSelectedItem == FlowStrategyResubmit
     ? FlowStrategyResubmit : FlowStrategyBackout;
-  self.stepButton.enabled = self.engine.singleStep;
 
   if (!AXIsProcessTrusted()) {
     NSDictionary *options = @{(__bridge id)kAXTrustedCheckOptionPrompt: @YES};
@@ -585,6 +899,15 @@ static UInt32 CarbonModifiersFromEvent(NSEvent *event) {
     CGRequestScreenCaptureAccess();
     [self appendLog:@"缺少屏幕录制权限，已弹出系统授权提示。授权后请重启 App"];
     return;
+  }
+  self.stepButton.enabled = self.engine.singleStep;
+
+  NSSize size = [self.engine targetWindowSize];
+  if (size.width > 0 && (!IsTargetWindowSizeValid(size) || !IsTargetWindowRatioValid(size))) {
+    [self appendLog:[NSString stringWithFormat:
+      @"⚠ WoW 窗口当前是 %ld×%ld，不合格容易误判，建议先调到 %ld×%ld",
+      (long)lround(size.width), (long)lround(size.height),
+      (long)kTargetWindowWidth, (long)kTargetWindowHeight]];
   }
 
   [self activateTargetApplication];

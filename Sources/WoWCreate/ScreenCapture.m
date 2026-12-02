@@ -149,6 +149,43 @@ static BOOL StringMatchesTarget(NSString *value, NSString *targetAlias, BOOL all
   return [self snapshotForTargetAlias:processName];
 }
 
+- (CGRect)windowBoundsForTargetAlias:(NSString *)alias {
+  NSArray *pids = [self processIDsForName:alias];
+  NSMutableSet *pidSet = [NSMutableSet setWithArray:pids ?: @[]];
+  pid_t selfPid = NSProcessInfo.processInfo.processIdentifier;
+
+  CFArrayRef windows = CGWindowListCopyWindowInfo(
+    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+    kCGNullWindowID
+  );
+  if (!windows) return CGRectZero;
+
+  for (NSDictionary *window in (__bridge NSArray *)windows) {
+    NSNumber *owner = window[(__bridge NSString *)kCGWindowOwnerPID];
+    if (owner && owner.intValue == selfPid) continue;
+    NSString *ownerName = window[(__bridge NSString *)kCGWindowOwnerName] ?: @"";
+    NSString *title = window[(__bridge NSString *)kCGWindowName] ?: @"";
+    NSNumber *layer = window[(__bridge NSString *)kCGWindowLayer];
+    BOOL ownerMatch = owner && [pidSet containsObject:owner];
+    BOOL metadataMatch = StringMatchesTarget(ownerName, alias, YES) || StringMatchesTarget(title, alias, NO);
+    if (!ownerMatch && !metadataMatch) continue;
+    if (layer.integerValue != 0) continue;
+
+    CGRect bounds;
+    if (!CGRectMakeWithDictionaryRepresentation(
+          (__bridge CFDictionaryRef)window[(__bridge NSString *)kCGWindowBounds], &bounds)) {
+      continue;
+    }
+    if (bounds.size.width < 400 || bounds.size.height < 300) continue;
+
+    CFRelease(windows);
+    return bounds;
+  }
+
+  CFRelease(windows);
+  return CGRectZero;
+}
+
 - (nullable WindowSnapshot *)snapshotForTargetAlias:(NSString *)targetAlias {
   NSArray *pids = [self processIDsForName:targetAlias];
   NSMutableSet *pidSet = [NSMutableSet setWithArray:pids ?: @[]];
