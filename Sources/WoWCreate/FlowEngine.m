@@ -48,6 +48,7 @@
 @property (nonatomic, strong, nullable) NSDate *dialogAbsentSince;
 @property (nonatomic, strong, nullable) NSDate *dialogSeenAt;
 @property (nonatomic, assign) BOOL dialogWaitLogged;
+@property (nonatomic, assign) BOOL dialogGraceExpiredLogged;
 @property (nonatomic, assign) NSInteger recoveryRounds;
 @property (nonatomic, strong, nullable) NSDate *recoveryCooldownUntil;
 @property (nonatomic, copy, nullable) NSString *recoveryReason;
@@ -320,6 +321,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.dialogFromSubmit = NO;
   self.dialogSeenAt = nil;
   self.dialogWaitLogged = NO;
+  self.dialogGraceExpiredLogged = NO;
   self.recoveryRounds = 0;
   self.recoveryCooldownUntil = nil;
   self.recoveryReason = nil;
@@ -493,6 +495,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     self.dialogFromSubmit = NO;
     self.dialogSeenAt = nil;
     self.dialogWaitLogged = NO;
+    self.dialogGraceExpiredLogged = NO;
   }
   [self emitFlow];
 
@@ -832,7 +835,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         if (sinceStart > waitLimit) {
           [self recoverFromStall:[NSString stringWithFormat:@"“完成”已变灰但 %ld 秒内没有服务器回应",
                                                   (long)waitLimit] reset:^{
-            self.submittedAt = nil;
+            // 不清 submittedAt：服务端可能恰在冷却期建号成功，留着它才能在角色列表命中成功判定。
             self.submitAttempts = 0;
             self.submitStartedAt = nil;
             self.namingStep = 2;
@@ -850,7 +853,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       if (sinceStart > waitLimit) {
         [self recoverFromStall:[NSString stringWithFormat:@"“完成”连续 %ld 次无响应",
                                                 (long)MaxSubmitAttempts] reset:^{
-          self.submittedAt = nil;
           self.submitAttempts = 0;
           self.submitStartedAt = nil;
           self.namingStep = 2;
@@ -1123,7 +1125,10 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       }
       return;
     }
-    [self emitStatus:[NSString stringWithFormat:@"弹窗已持续 %.0f 秒且无提交语境，按失败弹窗处理", age]];
+    if (!self.dialogGraceExpiredLogged) {
+      self.dialogGraceExpiredLogged = YES;
+      [self emitStatus:[NSString stringWithFormat:@"弹窗已持续 %.0f 秒且无提交语境，按失败弹窗处理", age]];
+    }
   }
 
   // 状态驱动：弹窗还在就继续尝试关闭，最多 MaxDialogAttempts 次，避免死循环。

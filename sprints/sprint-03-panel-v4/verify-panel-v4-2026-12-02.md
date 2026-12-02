@@ -8,7 +8,7 @@ status: 进行中
 
 ## 命令与输出
 
-- `./Scripts/build.sh` → `built: build/WoWCreate.app`（v0.2.35，编译 0 error）。
+- `./Scripts/build.sh` → `built: build/WoWCreate.app`（v0.2.36，编译 0 error）。
 - 面板窗口实测：本机窗口列表脚本 → `WoWCreate layer=3 520x740`。
 - 截图：`panel-v4-final.png`（screencapture -l 窗口 ID，本机临时目录）。
 
@@ -23,7 +23,7 @@ status: 进行中
 
 - 面板宽度 520、高度 740、margin 22、contentWidth 476（AppDelegate.m 常量）。
 - 窗口合格阈值 1024×667，目标 1101×715，比例带 1.45–1.65。
-- 弹窗宽限 20s、弹窗冷却 30s、恢复冷却 45s、恢复上限 12 轮。
+- 弹窗宽限 90s、恢复冷却 45s、恢复上限 12 轮、无提交兜底 15 分钟。
 
 ## 独立复核（agy，只读）
 
