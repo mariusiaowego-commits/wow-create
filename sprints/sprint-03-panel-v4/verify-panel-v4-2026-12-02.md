@@ -8,9 +8,9 @@ status: 进行中
 
 ## 命令与输出
 
-- `./Scripts/build.sh` → `built: /Users/mt16/dev/wow-create/build/WoWCreate.app`（v0.2.35，编译 0 error）。
-- 面板窗口实测：`/private/tmp/winswift` → `WoWCreate layer=3 520x740`。
-- 截图：`/private/tmp/panel-v4-final.png`（screencapture -l 窗口 ID）。
+- `./Scripts/build.sh` → `built: build/WoWCreate.app`（v0.2.35，编译 0 error）。
+- 面板窗口实测：本机窗口列表脚本 → `WoWCreate layer=3 520x740`。
+- 截图：`panel-v4-final.png`（screencapture -l 窗口 ID，本机临时目录）。
 
 ## UI 实测（按截图）
 
