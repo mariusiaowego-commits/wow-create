@@ -79,7 +79,10 @@ FlowScreen FlowClassifyScreen(FlowRatioBlock redRatio, FlowRatioBlock brightness
   if (redRatio(FlowRegionRect(FlowRegionListEnter)) > 0.45) return FlowScreenCharacterList;
   // PvP 角色列表：右下“创建角色”与左下“后退”两块红按钮同时在（用带宽容 UI 漂移）。
   if (redRatio(FlowRegionRect(FlowRegionListBack)) > 0.28 &&
-      redRatio(FlowRegionRect(FlowRegionListCreate)) > 0.20) {
+      redRatio(FlowRegionRect(FlowRegionListCreate)) > 0.20 &&
+      // 命名界面的“完成”也在右下（0.805,0.912）。加上这条，命名界面不会被抢判成
+      // PvP 列表——那会让成功判定误停（FlowEngine 里“疑似成功”分支）。
+      redRatio(FlowRegionRect(FlowRegionBottomRight)) < 0.30) {
     return FlowScreenPvPList;
   }
   // 名字未输入时“完成”按钮是灰色禁用态，靠底部“后退”红 + 顶部姓名条深色来判定。
