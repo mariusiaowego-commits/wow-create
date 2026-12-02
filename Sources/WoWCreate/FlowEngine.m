@@ -79,6 +79,7 @@
 @property (nonatomic, strong, nullable) NSDate *backoutWaitLoggedAt;
 @property (nonatomic, strong, nullable) NSDate *lastSubmitAt;
 @property (nonatomic, assign) NSInteger backoutUnknownEscs;
+@property (nonatomic, strong, nullable) NSDate *unknownDumpAt;
 @end
 
 // 只做“卡死”检测：界面连续这么久没有任何变化才停，不用总次数/总时长上限，
@@ -499,11 +500,6 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   }
   [self emitFlow];
 
-  if (screen == FlowScreenUnknown) {
-    [self emitStatus:@"未识别当前界面，等待…"];
-    return;
-  }
-
   if (self.submittedAt && !self.backoutActive &&
       (screen == FlowScreenCharacterList || screen == FlowScreenPvPList)) {
     NSString *name = [self characterName];
@@ -526,7 +522,20 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       }
       return;
     }
+    // 回退时界面识别不出来是最难复盘的故障：留一张现场图，下次可以直接拿去做分类回归。
+    if (screen == FlowScreenUnknown &&
+        (!self.unknownDumpAt || -self.unknownDumpAt.timeIntervalSinceNow > 30.0)) {
+      self.unknownDumpAt = [NSDate date];
+      [self dumpSnapshot:snapshot tag:@"unknown-backout"];
+    }
     [self handleBackoutForScreen:screen];
+    return;
+  }
+
+  // 未识别界面必须在回退逻辑之后：回退中截图抖成 Unknown 时，如果先在这里 return，
+  // handleBackoutForScreen 里“补 ESC / 点后退”的兜底永远走不到，只能空等到 110 秒看门狗。
+  if (screen == FlowScreenUnknown) {
+    [self emitStatus:@"未识别当前界面，等待…"];
     return;
   }
 
@@ -553,6 +562,15 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   };
   self.submitButtonReady = [capture redRatioInRect:FlowRegionRect(FlowRegionBottomRight) image:image] > 0.25;
   return FlowClassifyScreen(red, bright);
+}
+
+- (void)dumpSnapshot:(WindowSnapshot *)snapshot tag:(NSString *)tag {
+  NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:snapshot.image];
+  NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+  NSString *path = [NSString stringWithFormat:@"/tmp/wowcreate-%@.png", tag];
+  if (![png writeToFile:path atomically:YES]) return;
+  WriteDiag(@"dump %@ -> %@ image=%zux%zu", tag, path,
+            CGImageGetWidth(snapshot.image), CGImageGetHeight(snapshot.image));
 }
 
 - (void)didEnterScreen:(FlowScreen)screen from:(FlowScreen)previous {
@@ -1107,6 +1125,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.recoveryReason = reason;
   self.recoveryCooldownUntil = [NSDate dateWithTimeIntervalSinceNow:kRecoveryCooldownSeconds];
   self.recoveryLogged = NO;
+  WriteDiag(@"stall reason=%@ round=%ld/%ld cooldown=%.0fs", reason,
+            (long)self.recoveryRounds, (long)MaxRecoveryRounds, kRecoveryCooldownSeconds);
   if (reset) reset();
   return YES;
 }
