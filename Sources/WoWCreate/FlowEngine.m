@@ -519,6 +519,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     if (self.backoutStartedAt && -self.backoutStartedAt.timeIntervalSinceNow > 110.0) {
       if ([self recoverFromStall:@"失败回退超时（110 秒未回到登录界面）" reset:^{
         self.backoutClickAttempts = 0;
+        self.backoutScreenAttempts = 0;
+        self.backoutUnknownEscs = 0;
         self.backoutLastScreen = FlowScreenUnknown;
         self.backoutStartedAt = [NSDate date];
       }]) {
@@ -1305,6 +1307,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
                                             (long)MaxBackoutTries, FlowScreenName(screen)] reset:^{
       self.backoutClickAttempts = 0;
       self.backoutScreenAttempts = 0;
+      self.backoutUnknownEscs = 0;
       self.backoutLastScreen = FlowScreenUnknown;
       self.backoutStartedAt = [NSDate date];
     }]) {
@@ -1318,7 +1321,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     tech = self.backoutUnknownEscs == 1 ? 0 : 1;
     label = @"失败回退：界面未识别 → 按 ESC 关闭可能弹出的菜单";
   } else if (screen == FlowScreenUnknown) {
-    tech = 3 + (self.backoutScreenAttempts - 3) % 5;
+    tech = 3 + MAX(0, self.backoutScreenAttempts - 3) % 5;
   } else {
     // 创建类界面先试键盘（ESC），列表/规则集直接用点击（那里 ESC 不是返回绑定）。
     BOOL creationLike = (screen == FlowScreenNaming || screen == FlowScreenCreation);
