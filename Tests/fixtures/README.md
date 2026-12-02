@@ -18,6 +18,17 @@
 | `back-list.png` | 第二次后退（PvP 角色列表） |
 | `back-login.png` | 第三次后退（回到登录界面） |
 
+另有 4 张 PvP 角色列表的“布局漂移”夹具，用来守住 UI 缩放漂移时仍能识别：
+
+| 文件名 | 画面 |
+| --- | --- |
+| `back-list-drift.png` | 同一页面的另一种排布（游戏内分辨率/缩放变过，按钮整体上移约 10px） |
+| `back-list-shift-up8.png` | `back-list.png` 内容整体上移 8px |
+| `back-list-shift-down8.png` | `back-list.png` 内容整体下移 8px |
+| `back-list-drift-shift-up8.png` | `back-list-drift.png` 内容整体上移 8px |
+
+这 4 张都由上面两张生成：`magick back-list.png -background black -gravity north -extent 2140x1394 back-list-shift-up8.png`（south 即下移）。
+
 运行：
 
 ```bash

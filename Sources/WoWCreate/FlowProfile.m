@@ -4,8 +4,10 @@ static const CGRect kRegions[FlowRegionCount] = {
   // Coordinates are normalized against the WoW window image (title bar included).
   [FlowRegionLoginButton] = {{0.425, 0.503}, {0.148, 0.040}},
   [FlowRegionListEnter] = {{0.425, 0.894}, {0.148, 0.036}},
-  [FlowRegionListBack] = {{0.017, 0.953}, {0.111, 0.022}},
-  [FlowRegionListCreate] = {{0.757, 0.872}, {0.122, 0.019}},
+  // 这两个是“按钮带”而不是按钮本身：游戏 UI 会随内部分辨率/缩放整体漂移几像素，
+  // 贴死的小矩形会掉出按钮（实测“创建角色”红色占比从 0.72 掉到 0.49，判成未识别界面）。
+  [FlowRegionListBack] = {{0.005, 0.925}, {0.150, 0.060}},
+  [FlowRegionListCreate] = {{0.715, 0.835}, {0.185, 0.055}},
   [FlowRegionRuleCancel] = {{0.014, 0.934}, {0.150, 0.037}},
   [FlowRegionRuleSelect] = {{0.831, 0.934}, {0.150, 0.037}},
   [FlowRegionHordeBanner] = {{0.145, 0.200}, {0.090, 0.600}},
@@ -75,8 +77,9 @@ FlowScreen FlowClassifyScreen(FlowRatioBlock redRatio, FlowRatioBlock brightness
     return FlowScreenCreation;
   }
   if (redRatio(FlowRegionRect(FlowRegionListEnter)) > 0.45) return FlowScreenCharacterList;
-  if (redRatio(FlowRegionRect(FlowRegionListBack)) > 0.50 &&
-      redRatio(FlowRegionRect(FlowRegionListCreate)) > 0.50) {
+  // PvP 角色列表：右下“创建角色”与左下“后退”两块红按钮同时在（用带宽容 UI 漂移）。
+  if (redRatio(FlowRegionRect(FlowRegionListBack)) > 0.28 &&
+      redRatio(FlowRegionRect(FlowRegionListCreate)) > 0.20) {
     return FlowScreenPvPList;
   }
   // 名字未输入时“完成”按钮是灰色禁用态，靠底部“后退”红 + 顶部姓名条深色来判定。
