@@ -25,6 +25,8 @@ typedef NS_ENUM(NSInteger, FlowStrategy) {
 - (void)stop;
 - (void)stepOnce;
 - (void)runInputSourceSelfTest;
+// 查询当前目标窗口尺寸（pt，来自 kCGWindowBounds，不截图）；未找到返回 NSZeroSize。
+- (NSSize)targetWindowSize;
 
 @property (atomic, readonly) BOOL isRunning;
 @property (nonatomic, readonly) NSInteger cycleCount;
