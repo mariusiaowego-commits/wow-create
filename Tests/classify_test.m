@@ -26,6 +26,11 @@ int main(int argc, const char *argv[]) {
       {"failure-dialog.png", FlowScreenFailureDialog},
       {"back-creation.png", FlowScreenCreation},
       {"back-list.png", FlowScreenPvPList},
+      // 游戏 UI 会随内部分辨率/缩放整体漂移几像素：同一页面的另一种排布也要认出来。
+      {"back-list-drift.png", FlowScreenPvPList},
+      {"back-list-shift-up8.png", FlowScreenPvPList},
+      {"back-list-shift-down8.png", FlowScreenPvPList},
+      {"back-list-drift-shift-up8.png", FlowScreenPvPList},
       {"back-login.png", FlowScreenLogin},
     };
     size_t total = sizeof(cases) / sizeof(cases[0]);
