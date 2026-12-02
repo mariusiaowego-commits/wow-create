@@ -72,6 +72,7 @@
 @property (nonatomic, assign) NSInteger backoutRemaining;
 @property (nonatomic, assign) BOOL backoutActive;
 @property (nonatomic, assign) NSInteger backoutClickAttempts;
+@property (nonatomic, assign) NSInteger backoutScreenAttempts;
 @property (nonatomic, strong, nullable) NSDate *backoutStartedAt;
 @property (nonatomic, assign) FlowScreen backoutLastScreen;
 @property (nonatomic, strong, nullable) NSDate *backoutLastClickAt;
@@ -80,6 +81,7 @@
 @property (nonatomic, strong, nullable) NSDate *lastSubmitAt;
 @property (nonatomic, assign) NSInteger backoutUnknownEscs;
 @property (nonatomic, strong, nullable) NSDate *unknownDumpAt;
+@property (nonatomic, assign) NSInteger unknownDumpCount;
 @end
 
 // 只做“卡死”检测：界面连续这么久没有任何变化才停，不用总次数/总时长上限，
@@ -342,6 +344,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   self.backoutRemaining = 0;
   self.backoutActive = NO;
   self.backoutStartedAt = nil;
+  self.backoutClickAttempts = 0;
+  self.backoutScreenAttempts = 0;
   self.backoutLastScreen = FlowScreenUnknown;
   self.backoutLastClickAt = nil;
   self.backoutNotBefore = nil;
@@ -526,7 +530,9 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     if (screen == FlowScreenUnknown &&
         (!self.unknownDumpAt || -self.unknownDumpAt.timeIntervalSinceNow > 30.0)) {
       self.unknownDumpAt = [NSDate date];
-      [self dumpSnapshot:snapshot tag:@"unknown-backout"];
+      [self dumpSnapshot:snapshot
+                     tag:(self.unknownDumpCount++ == 0 ? @"unknown-backout-first"
+                                                       : @"unknown-backout")];
     }
     [self handleBackoutForScreen:screen];
     return;
@@ -589,6 +595,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
       self.backoutActive = YES;
       self.backoutRemaining = 3;
       self.backoutClickAttempts = 0;
+      self.backoutScreenAttempts = 0;
+      self.unknownDumpCount = 0;
       self.backoutStartedAt = [NSDate date];
       // 创建请求结束前 UI 是锁的，提前点只会被吞，白耗掉手势档位。
       self.backoutNotBefore = [(self.lastSubmitAt ?: [NSDate date]) dateByAddingTimeInterval:kBackoutSettleSeconds];
@@ -1260,15 +1268,8 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
         [self emitStatus:@"失败回退：等待界面切换…"];
         return;
       }
-      // 未识别界面：可能是 ESC 菜单或客户端切场景。先补 ESC，两次后仍不识别就改点“后退”位置，
-      // 不再无限等待（旧逻辑一直等到 110 秒超时）。
-      if (self.backoutUnknownEscs < 2) {
-        self.backoutUnknownEscs++;
-        [self emitStatus:@"失败回退：界面未识别 → 按 ESC 关闭可能弹出的菜单"];
-        [self postKeyCode:KeyCodeEscape];
-        self.nextActionAt = [NSDate dateWithTimeIntervalSinceNow:RandomBetween(2.8, 3.4)];
-        return;
-      }
+      // 未识别界面：可能是 ESC 菜单或客户端切场景。前两次先补 ESC，之后改点“后退”位置，
+      // 不再无限等待（旧逻辑一直等到 110 秒超时）。走公共路径，等结算窗口、抢焦点都照常执行。
       rect = FlowRegionRect(FlowRegionListBack);
       label = @"失败回退：界面未识别 → 点“后退”位置";
       break;
@@ -1289,8 +1290,11 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
   if (self.backoutLastClickAt && -self.backoutLastClickAt.timeIntervalSinceNow < 2.5) {
     return;
   }
+  // 手法索引按单屏计（换屏从该屏首选手法起），总次数按整段回退累计（防界面抖动绕过上限）。
+  if (screen != self.backoutLastScreen) self.backoutScreenAttempts = 0;
   self.backoutLastScreen = screen;
   self.backoutLastClickAt = [NSDate date];
+  self.backoutScreenAttempts++;
   self.backoutClickAttempts++;
   // 关弹窗不消耗回退步数，否则弹窗要重试几次就没路可退了。
   if (screen != FlowScreenFailureDialog) {
@@ -1300,6 +1304,7 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     if ([self recoverFromStall:[NSString stringWithFormat:@"回退连续 %ld 次未生效（当前界面：%@）",
                                             (long)MaxBackoutTries, FlowScreenName(screen)] reset:^{
       self.backoutClickAttempts = 0;
+      self.backoutScreenAttempts = 0;
       self.backoutLastScreen = FlowScreenUnknown;
       self.backoutStartedAt = [NSDate date];
     }]) {
@@ -1307,10 +1312,19 @@ static BOOL SelectInputSource(NSString *identifier, NSString **previousID) {
     }
     return;
   }
-  // 创建类界面先试键盘（ESC），列表/规则集直接用点击（那里 ESC 不是返回绑定）。
-  BOOL creationLike = (screen == FlowScreenNaming || screen == FlowScreenCreation);
-  NSInteger base = creationLike ? 0 : 3;
-  NSInteger tech = base + (self.backoutClickAttempts - 1) % (MaxBackoutTries - base);
+  NSInteger tech;
+  if (screen == FlowScreenUnknown && self.backoutUnknownEscs < 2) {
+    self.backoutUnknownEscs++;
+    tech = self.backoutUnknownEscs == 1 ? 0 : 1;
+    label = @"失败回退：界面未识别 → 按 ESC 关闭可能弹出的菜单";
+  } else if (screen == FlowScreenUnknown) {
+    tech = 3 + (self.backoutScreenAttempts - 3) % 5;
+  } else {
+    // 创建类界面先试键盘（ESC），列表/规则集直接用点击（那里 ESC 不是返回绑定）。
+    BOOL creationLike = (screen == FlowScreenNaming || screen == FlowScreenCreation);
+    NSInteger base = creationLike ? 0 : 3;
+    tech = base + (self.backoutScreenAttempts - 1) % (MaxBackoutTries - base);
+  }
   NSString *techName = [self backoutTechniqueName:tech];
   [self emitStatus:[NSString stringWithFormat:@"%@（第 %ld/%ld 次 · %@）",
                                               label,
